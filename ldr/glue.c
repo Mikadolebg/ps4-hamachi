@@ -35,6 +35,17 @@ extern FILE* stderr;
 
 void impl_exit(int);
 void my_exit(int);
+void thread_diag_report(const char* when);
+int thread_diag_alive(void);
+extern FILE* log_handle; /* defined below */
+
+/* Engine thread accounting (thread_diag.c): always reported in the engine
+   log, and anywhere else only when threads are left behind. */
+static void report_engine_threads(const char* when)
+{
+    if(log_handle || thread_diag_alive() > 0)
+        thread_diag_report(when);
+}
 
 extern int my_argc;
 extern const char** my_argv;
@@ -57,6 +68,7 @@ int impl___cxa_atexit(void(*f)(void*), void* o, void* d)
 void impl___libc_start_main(int(*main)(int, const char**), int _1, void* _2, void(*init)(void), void(*fini)(void), void(*rtld_fini)(void), void* stack_end)
 {
     is_main_thread = 1;
+    report_engine_threads("engine start");
     init();
     impl_exit(main(my_argc, my_argv));
 }
@@ -215,6 +227,9 @@ void impl_exit(int code)
         abort();
     }
     dbg_printf("exit(%d)\n", code);
+    /* Before resource_collect(): a non-zero count means worker threads
+       will keep running on freed memory (see thread_diag.c). */
+    report_engine_threads("engine exit");
     resource_collect();
     is_main_thread = 0;
     my_exit(code);

@@ -108,6 +108,8 @@ extern char __ctype_tolower_loc[];
 extern char impl_getpeername[];
 extern char impl_pthread_mutex_unlock[];
 extern char impl_pthread_once[];
+extern char impl_pthread_create[];
+extern char impl_pthread_exit[];
 extern char impl_pthread_mutex_lock[];
 extern char impl_syscall[];
 extern char linux_libc_single_threaded;
@@ -203,8 +205,9 @@ struct symbol_desc symbols[] = {
     {"optopt", &zero, 0},
     {"pipe", pipe, 1},
     {"poll", poll, 1},
-    {"pthread_create", pthread_create, 1},
-    {"pthread_exit", pthread_exit, 1},
+    /* create/exit: thread accounting around the native calls (thread_diag.c). */
+    {"pthread_create", impl_pthread_create, 1},
+    {"pthread_exit", impl_pthread_exit, 1},
     /* init/lock/unlock: Linux-ABI mutexes (linux_mutex.c). */
     {"pthread_mutex_init", impl_pthread_mutex_init, 1},
     {"pthread_mutex_lock", impl_pthread_mutex_lock, 1},
