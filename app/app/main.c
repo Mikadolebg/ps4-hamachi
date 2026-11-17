@@ -29,6 +29,33 @@ int ldr_main(int argc, const char** argv);
 char* error_string(void*, size_t);
 int errcmp(const char*, const char*);
 
+/* Index of the selected network, saved so that reopening the app puts the
+   cursor back on the same network. */
+#define NETID_FILE "/user/home/hamachi/last_netid"
+
+static int load_saved_netid(void)
+{
+    int fd = open(NETID_FILE, O_RDONLY);
+    if(fd < 0)
+        return 0;
+    int v = 0;
+    if(read(fd, &v, sizeof(v)) != (ssize_t)sizeof(v) || v < 0)
+        v = 0;
+    close(fd);
+    return v;
+}
+
+static void save_netid(int v)
+{
+    if(v < 0)
+        return;
+    int fd = open(NETID_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if(fd < 0)
+        return;
+    write(fd, &v, sizeof(v));
+    close(fd);
+}
+
 char* concat3(const char* s1, const char* s2, const char* s3)
 {
     size_t sz1 = strlen(s1);
@@ -286,7 +313,7 @@ int main(int argc, const char** argv)
     }
     buf = 0;
     sz = 0;
-    int action, netid = 0;
+    int action, netid = load_saved_netid(), saved_netid = netid;
     /* Shown when the list cannot be allocated. */
     static const struct hm_list no_networks;
     for(;;)
@@ -300,6 +327,11 @@ int main(int argc, const char** argv)
         if(netid >= shown->count)
             netid = (shown->count > 0 ? shown->count - 1 : 0);
         gui_show_network_list(shown, &netid, &action);
+        if(netid != saved_netid)
+        {
+            save_netid(netid);
+            saved_netid = netid;
+        }
         /* The actions on a network are only offered when there is one. */
         const struct hm_network* net = shown->count ? &shown->nets[netid] : NULL;
         if(action == GUI_CREATE)
