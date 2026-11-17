@@ -1,3 +1,11 @@
+# One payload per firmware: crt-ps4-<fw>.asm, and its branch in tunldr.c.
+FIRMWARES = 105 106 107 150 151 152 160 161 162 170 171 172 174 175 176 200 \
+	201 202 203 204 250 251 255 257 300 310 311 315 350 355 370 400 401 405 406 \
+	407 450 455 470 471 472 474 500 501 503 505 550 553 555 556 600 602 620 650 \
+	651 670 671 672 700 701 702 755 800 801 803 850 852 900 903 904 950 951 960 \
+	1000 1001 1050 1070 1071 1100 1102 1150 1152 1200 1202 1250 1252 1300 1302 \
+	1352 1400 1402
+
 all: tunldr.o
 
 crt.o: crt.asm
@@ -18,7 +26,7 @@ blob-ps4-%.elf: main.c tun_ioctl.h crt-ps4-%.o
 blob-ps4-%.bin: blob-ps4-%.elf
 	objcopy blob-ps4-$*.elf --only-section .text --only-section .data --only-section .bss --only-section .rodata -O binary blob-ps4-$*.bin
 
-tunldr.o: tunldr.c blob-ps4-505.bin blob-ps4-505.elf blob-ps4-672.bin blob-ps4-672.elf blob-ps4-702.bin blob-ps4-702.elf blob-ps4-755.bin blob-ps4-755.elf blob-ps4-900.bin blob-ps4-900.elf
+tunldr.o: tunldr.c $(foreach fw,$(FIRMWARES),blob-ps4-$(fw).bin blob-ps4-$(fw).elf)
 	gcc tunldr.c -ffreestanding -c -o tunldr.o -fPIE
 
 clean:

@@ -1,0 +1,85 @@
+section .text
+use64
+
+; FW 2.02 kernel entry points, as offsets from the kernel base
+; (LSTAR - 0x33df20), located in the kernel binary. Not tested on a console.
+
+extern main
+
+%macro KERNEL_JUMP 2
+global %1
+%1:
+mov r11, [rel kernel_base]
+lea r11, [r11+%2]
+jmp r11
+%endmacro
+
+%macro KERNEL_ADDR 2
+global %1
+%1:
+mov rax, [rel kernel_base]
+add rax, %2
+ret
+%endmacro
+
+global _start
+_start:
+mov rcx, 0xc0000082
+rdmsr
+shl rdx, 32
+or rax, rdx
+sub rax, 0x33df20
+mov [rel kernel_base], rax
+jmp main
+
+kernel_base:
+dq 0
+
+KERNEL_JUMP printf, 0x183d50
+KERNEL_JUMP if_alloc, 0x1f7a90
+KERNEL_JUMP if_initname, 0x1fda50
+KERNEL_JUMP if_attach, 0x1f8540
+KERNEL_JUMP m_pullup, 0x1a5070
+KERNEL_JUMP m_freem, 0x1a3360
+KERNEL_JUMP m_length, 0x1a5fc0
+KERNEL_JUMP m_uiotombuf, 0x1a6580
+KERNEL_JUMP netisr_queue, 0x2054d0
+
+KERNEL_JUMP malloc, 0x136f50
+KERNEL_JUMP socreate, 0x1abf50
+KERNEL_JUMP sosend, 0x1adc80
+KERNEL_JUMP soconnect2, 0x1ad0c0
+KERNEL_JUMP if_detach, 0x1f8bc0
+; if_free calls if_free_type with type 0; if_free_type does not read the type.
+KERNEL_JUMP if_free, 0x1f8500
+KERNEL_JUMP soclose, 0x1acbc0
+KERNEL_JUMP free, 0x137120
+KERNEL_JUMP make_dev_p, 0x100c70
+KERNEL_JUMP devfs_get_cdevpriv, 0xc2440
+KERNEL_JUMP soreceive, 0x1afb60
+KERNEL_JUMP devfs_set_cdevpriv, 0xc2480
+KERNEL_JUMP uiomove, 0x18edd0
+KERNEL_JUMP if_down, 0x1faf60
+
+KERNEL_JUMP mtx_init, 0x13afc0
+KERNEL_JUMP mtx_destroy, 0x13b030
+KERNEL_JUMP _mtx_lock_sleep, 0x13a710
+KERNEL_JUMP _mtx_unlock_sleep, 0x13a970
+KERNEL_JUMP soshutdown, 0x1afb80
+KERNEL_JUMP m_copydata, 0x1a4ba0
+KERNEL_JUMP sopoll, 0x1b1c40
+KERNEL_JUMP copyin, 0x353b20
+KERNEL_JUMP m_dup, 0x1a4c30
+
+KERNEL_ADDR get_M_TEMP, 0xfa1bf0
+
+global get_curthread
+get_curthread:
+mov rax, [fs:0]
+ret
+
+; udp_usrreqs: no kernel code locates it before 4.00; tun/main.c reads it
+; from a UDP socket at load time.
+
+; No executable stack: without this note, ld assumes the object needs one.
+section .note.GNU-stack noalloc noexec nowrite progbits

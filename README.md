@@ -3,11 +3,35 @@
 **This is not an official product by LogMeIn Inc.**
 
 This is a port of LogMeIn Hamachi virtual LAN client to the PS4. It is done by wrapping the linux binary.
-Supported firmwares: 5.05, 6.72, 7.02, 7.50-7.55, 9.00.
 
 Non-free assets used:
 * [Linux client](https://vpn.net/linux) binary
 * [Hamachi icon](https://vpn.net/Content/Images/hamachi-small.png)
+
+## Supported firmwares
+
+93 firmware versions from 1.05 to 14.02. Each one has a kernel driver built from the kernel offsets of that firmware (`tun/crt-ps4-*.asm`, recovered statically from the kernel binaries; 7.50 and 7.51 use the one of 7.55). On any other version, the app stops before it touches the kernel.
+
+✅ tested on a console with this fork &emsp; ⬜ supported, not tested on a console yet
+
+| Major | Versions |
+|---|---|
+| 1.xx | ⬜&nbsp;1.05 &ensp; ⬜&nbsp;1.06 &ensp; ⬜&nbsp;1.07 &ensp; ⬜&nbsp;1.50 &ensp; ⬜&nbsp;1.51 &ensp; ⬜&nbsp;1.52 &ensp; ⬜&nbsp;1.60 &ensp; ⬜&nbsp;1.61 &ensp; ⬜&nbsp;1.62 &ensp; ⬜&nbsp;1.70 &ensp; ⬜&nbsp;1.71 &ensp; ⬜&nbsp;1.72 &ensp; ⬜&nbsp;1.74 &ensp; ⬜&nbsp;1.75 &ensp; ⬜&nbsp;1.76 |
+| 2.xx | ⬜&nbsp;2.00 &ensp; ⬜&nbsp;2.01 &ensp; ⬜&nbsp;2.02 &ensp; ⬜&nbsp;2.03 &ensp; ⬜&nbsp;2.04 &ensp; ⬜&nbsp;2.50 &ensp; ⬜&nbsp;2.51 &ensp; ⬜&nbsp;2.55 &ensp; ⬜&nbsp;2.57 |
+| 3.xx | ⬜&nbsp;3.00 &ensp; ⬜&nbsp;3.10 &ensp; ⬜&nbsp;3.11 &ensp; ⬜&nbsp;3.15 &ensp; ⬜&nbsp;3.50 &ensp; ⬜&nbsp;3.55 &ensp; ⬜&nbsp;3.70 |
+| 4.xx | ⬜&nbsp;4.00 &ensp; ⬜&nbsp;4.01 &ensp; ⬜&nbsp;4.05 &ensp; ⬜&nbsp;4.06 &ensp; ⬜&nbsp;4.07 &ensp; ⬜&nbsp;4.50 &ensp; ⬜&nbsp;4.55 &ensp; ⬜&nbsp;4.70 &ensp; ⬜&nbsp;4.71 &ensp; ⬜&nbsp;4.72 &ensp; ⬜&nbsp;4.74 |
+| 5.xx | ⬜&nbsp;5.00 &ensp; ⬜&nbsp;5.01 &ensp; ⬜&nbsp;5.03 &ensp; ⬜&nbsp;5.05 &ensp; ⬜&nbsp;5.50 &ensp; ⬜&nbsp;5.53 &ensp; ⬜&nbsp;5.55 &ensp; ⬜&nbsp;5.56 |
+| 6.xx | ⬜&nbsp;6.00 &ensp; ⬜&nbsp;6.02 &ensp; ⬜&nbsp;6.20 &ensp; ⬜&nbsp;6.50 &ensp; ⬜&nbsp;6.51 &ensp; ⬜&nbsp;6.70 &ensp; ⬜&nbsp;6.71 &ensp; ⬜&nbsp;6.72 |
+| 7.xx | ⬜&nbsp;7.00 &ensp; ⬜&nbsp;7.01 &ensp; ⬜&nbsp;7.02 &ensp; ⬜&nbsp;7.50 &ensp; ⬜&nbsp;7.51 &ensp; ⬜&nbsp;7.55 |
+| 8.xx | ⬜&nbsp;8.00 &ensp; ⬜&nbsp;8.01 &ensp; ⬜&nbsp;8.03 &ensp; ⬜&nbsp;8.50 &ensp; ⬜&nbsp;8.52 |
+| 9.xx | ⬜&nbsp;9.00 &ensp; ⬜&nbsp;9.03 &ensp; ⬜&nbsp;9.04 &ensp; ⬜&nbsp;9.50 &ensp; ⬜&nbsp;9.51 &ensp; ⬜&nbsp;9.60 |
+| 10.xx | ⬜&nbsp;10.00 &ensp; ⬜&nbsp;10.01 &ensp; ✅&nbsp;10.50 &ensp; ⬜&nbsp;10.70 &ensp; ⬜&nbsp;10.71 |
+| 11.xx | ⬜&nbsp;11.00 &ensp; ⬜&nbsp;11.02 &ensp; ⬜&nbsp;11.50 &ensp; ⬜&nbsp;11.52 |
+| 12.xx | ⬜&nbsp;12.00 &ensp; ⬜&nbsp;12.02 &ensp; ⬜&nbsp;12.50 &ensp; ⬜&nbsp;12.52 |
+| 13.xx | ⬜&nbsp;13.00 &ensp; ⬜&nbsp;13.02 &ensp; ⬜&nbsp;13.52 |
+| 14.xx | ✅&nbsp;14.00 &ensp; ⬜&nbsp;14.02 |
+
+The firmwares marked ✅ work, but have only been tested briefly: long-term stability has not been tested yet on any firmware.
 
 ## Building
 
