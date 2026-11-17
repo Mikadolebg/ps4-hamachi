@@ -1,25 +1,25 @@
-.PHONY: app blobs ldr pkg tun uhack
+.PHONY: app blobs ldr pkg tun
 
 all: pkg
 
 ldr:
-	cd ldr; make
+	$(MAKE) -C ldr
 
 tun:
-	cd tun; make
+	$(MAKE) -C tun
 
 blobs:
-	cd blobs; make
+	$(MAKE) -C blobs
 
-app: tun uhack ldr
-	cd app; make
+app: tun ldr
+	$(MAKE) -C app
 
 pkg: app blobs
-	cd pkg; make
+	$(MAKE) -C pkg
 
 clean:
-	cd ldr; make clean
-	cd tun; make clean
-	cd blobs; make clean
-	cd app; make clean
-	cd pkg; make clean
+	$(MAKE) -C ldr clean
+	$(MAKE) -C tun clean
+	$(MAKE) -C blobs clean
+	$(MAKE) -C app clean
+	$(MAKE) -C pkg clean

@@ -35,18 +35,18 @@ TARGET = eboot.bin
 _unused := $(shell mkdir -p $(INTDIR))
 
 # Make rules
-$(TARGET): mkdir $(ODIR) $(OBJS)
+$(TARGET): $(OBJS)
 	$(LD) -o $(ODIR)/$(PROJDIR).elf $(OBJS) $(LFLAGS)
 	python3 fix_entry.py
 	$(TOOLCHAIN)/bin/$(CDIR)/create-fself -in=$(ODIR)/$(PROJDIR).elf -out=$(ODIR)/$(PROJDIR).oelf -eboot=eboot.bin --paid 0x3800000000000011
 
-mkdir:
-	mkdir -p $(DIRS)
+$(DIRS):
+	mkdir -p $@
 
-$(ODIR)/%.o: $(SDIR)/%.c
+$(ODIR)/%.o: $(SDIR)/%.c | $(DIRS)
 	$(CC) $(CFLAGS) -o $@ $<
 
-$(ODIR)/%.o: $(SDIR)/%.cpp
+$(ODIR)/%.o: $(SDIR)/%.cpp | $(DIRS)
 	$(CC) $(CFLAGS) -o $@ $<
 
 $(ODIR):
