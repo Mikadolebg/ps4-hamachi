@@ -153,8 +153,10 @@ struct symbol_desc symbols[] = {
     {"getenv", impl_getenv, 1},
     {"gethostname", impl_gethostname, 1},
     {"getopt", impl_getopt, 1},
-    {"getpid", getpid, 1},
+    /* getpeername < getpid in ASCII order: lookup_in() is a binary search,
+       and a misplaced entry resolves to an abort stub. */
     {"getpeername", impl_getpeername, 1},
+    {"getpid", getpid, 1},
     {"getsockname", impl_getsockname, 1},
     {"getsockopt", impl_getsockopt, 1},
     {"gettimeofday", gettimeofday, 1},
