@@ -35,6 +35,7 @@ extern FILE* stderr;
 
 void impl_exit(int);
 void my_exit(int);
+static void reset_engine_state(void);
 void thread_diag_report(const char* when);
 int thread_diag_alive(void);
 extern FILE* log_handle; /* defined below */
@@ -231,6 +232,7 @@ void impl_exit(int code)
        will keep running on freed memory (see thread_diag.c). */
     report_engine_threads("engine exit");
     resource_collect();
+    reset_engine_state();
     is_main_thread = 0;
     my_exit(code);
 }
@@ -240,10 +242,17 @@ int impl_getuid(void)
     return 0;
 }
 
+/* Returns NULL with errno = ENOMEM when the allocation fails; every caller
+   then fails with that errno instead of writing through NULL. */
 static char* build_fake_path(const char* path)
 {
     size_t l = strlen(path);
     char* ans = malloc(sizeof(PREFIX)+l);
+    if(!ans)
+    {
+        errno = ENOMEM;
+        return 0;
+    }
     strcpy(ans, PREFIX);
     strcpy(ans + sizeof(PREFIX) - 1, path);
     return ans;
@@ -289,6 +298,8 @@ int impl___xstat64(int ver, const char* path, struct linux_stat64* stat_buf)
     }
     struct stat fbsd_stat_buf;
     char* pp = build_fake_path(path);
+    if(!pp)
+        return -1;
     int ans = stat(pp, &fbsd_stat_buf);
     dbg_printf(" = %d\n", ans);
     free(pp);
@@ -310,6 +321,8 @@ int impl_mkdir(const char* path, mode_t mode)
 {
     dbg_printf("mkdir(\"%s\")", path);
     char* pp = build_fake_path(path);
+    if(!pp)
+        return -1;
     int ans = mkdir(pp, mode);
     free(pp);
     dbg_printf(" = %d\n", ans);
@@ -321,6 +334,31 @@ static void* per_fd_resources[16384];
 static void res_fd(void* p)
 {
     close(*(int*)p);
+}
+
+static int register_fd(int fd)
+{
+    if(fd < 0)
+        return fd;
+    if(fd >= (int)(sizeof(per_fd_resources) / sizeof(per_fd_resources[0])))
+    {
+        close(fd);
+        errno = EMFILE;
+        return -1;
+    }
+    void* resource = resource_alloc(sizeof(int), res_fd);
+    if(!resource)
+    {
+        close(fd);
+        errno = ENOMEM;
+        return -1;
+    }
+    /* A stale entry can only refer to an older native lifetime of this fd.
+       Drop it without closing the new descriptor. */
+    resource_forget(per_fd_resources[fd]);
+    *(int*)resource = fd;
+    per_fd_resources[fd] = resource;
+    return fd;
 }
 
 int impl_open64(const char* path, int flags, mode_t mode)
@@ -339,11 +377,16 @@ int impl_open64(const char* path, int flags, mode_t mode)
     else
     {
         char* pp = build_fake_path(path);
-        fd = open(pp, flags2, mode);
-        free(pp);
+        if(pp)
+        {
+            fd = open(pp, flags2, mode);
+            free(pp);
+        }
+        else
+            fd = -1;
     }
+    fd = register_fd(fd);
     dbg_printf(" = %d\n", fd);
-    *(int*)(per_fd_resources[fd] = resource_alloc(sizeof(int), res_fd)) = fd;
     return fd;
 }
 
@@ -385,8 +428,14 @@ static void res_file(void* f) {
 FILE* impl_fopen64(const char* path, const char* mode)
 {
     dbg_printf("fopen64(\"%s\", \"%s\")", path, mode);
+    /* hamachid's azure_check (0x4cba30) looks for DHCP option 245 in the
+       dhclient lease files and, when it finds it, reports the machine to
+       the LogMeIn servers as an Azure VM (client flag 0x4000). These files
+       do not exist on a PS4 and must not be emulated. */
     FILE* ans;
     char* pp = build_fake_path(path);
+    if(!pp)
+        return 0;
     if(!strcmp(path, "/var/lib/logmein-hamachi/h2-engine.log"))
     {
         if(log_handle)
@@ -436,6 +485,8 @@ int impl_unlink(const char* path)
 {
     dbg_printf("unlink(\"%s\")\n", path);
     char* pp = build_fake_path(path);
+    if(!pp)
+        return -1;
     int ans = unlink(pp);
     free(pp);
     return ans;
@@ -460,6 +511,16 @@ static linux_epoll_data_t epoll_per_fd_data[FD_SETSIZE];
 static int tun_fd = -1;
 static void* epoll_rs;
 
+/* Called after resource_collect(): every tracked descriptor is closed, so
+   the next engine generation must not inherit any per-fd bookkeeping. */
+static void reset_engine_state(void)
+{
+    memset(per_fd_resources, 0, sizeof(per_fd_resources));
+    memset(epoll_per_fd_data, 0, sizeof(epoll_per_fd_data));
+    tun_fd = -1;
+    epoll_rs = 0;
+}
+
 int impl_close(int fd)
 {
     dbg_printf("close(%d)\n", fd);
@@ -468,14 +529,24 @@ int impl_close(int fd)
         resource_free(epoll_rs);
         return 0;
     }
-    else
+    if(fd < 0 || fd >= (int)(sizeof(per_fd_resources) / sizeof(per_fd_resources[0])))
     {
-        if(fd == tun_fd)
-            tun_fd = -1;
-        resource_free(per_fd_resources[fd]);
-        per_fd_resources[fd] = 0;
-        return close(fd);
+        errno = EBADF;
+        return -1;
     }
+    /* Drop the loader bookkeeping before the native close. Once close()
+       returns, another engine thread may already own a new descriptor with
+       the same number; clearing state afterwards would wipe that new
+       descriptor's bookkeeping. FreeBSD releases the descriptor even when
+       close() reports an error other than EBADF, so the bookkeeping must go
+       in every case. res_fd would close the number a second time: forget the
+       resource instead of freeing it, and close exactly once below. */
+    void* resource = per_fd_resources[fd];
+    per_fd_resources[fd] = 0;
+    if(fd == tun_fd)
+        tun_fd = -1;
+    resource_forget(resource);
+    return close(fd);
 }
 
 static void res_epoll(void* h)
@@ -491,6 +562,11 @@ int impl_epoll_create(int sz)
         abort();
     }
     epoll_rs = resource_alloc(0, res_epoll);
+    if(!epoll_rs)
+    {
+        errno = ENOMEM;
+        return -1;
+    }
     FD_ZERO(&epoll_in);
     FD_ZERO(&epoll_out);
     FD_ZERO(&epoll_err);
@@ -500,13 +576,18 @@ int impl_epoll_create(int sz)
 int impl_epoll_ctl(int fd, int op, int fd2, struct linux_epoll_event* e)
 {
     dbg_printf("epoll_ctl(%d, %d, %d)\n", fd, op, fd2);
-    if(fd != 65536 || !epoll_rs)
+    if(fd != 65536 || !epoll_rs || fd2 < 0 || fd2 >= FD_SETSIZE)
     {
         errno = EBADF;
         return -1;
     }
     if(op == LINUX_EPOLL_CTL_ADD || op == LINUX_EPOLL_CTL_MOD)
     {
+        if(!e)
+        {
+            errno = EFAULT;
+            return -1;
+        }
         if(op == LINUX_EPOLL_CTL_MOD)
         {
             if(!(e->events & LINUX_EPOLLIN))
@@ -525,15 +606,16 @@ int impl_epoll_ctl(int fd, int op, int fd2, struct linux_epoll_event* e)
         epoll_per_fd_data[fd2] = e->data;
         return 0;
     }
-    else if(op == LINUX_EPOLL_CTL_DEL)
+    if(op == LINUX_EPOLL_CTL_DEL)
     {
         FD_CLR(fd2, &epoll_in);
         FD_CLR(fd2, &epoll_out);
         FD_CLR(fd2, &epoll_err);
+        epoll_per_fd_data[fd2] = (linux_epoll_data_t){0};
         return 0;
     }
-    dbg_printf("epoll_ctl(%d, %d, %d)\n", op, fd2, e->events);
-    abort();
+    errno = EINVAL;
+    return -1;
 }
 
 int tuntap_has_fake_pkt();
@@ -594,10 +676,7 @@ int impl_socket(int domain, int type, int protocol)
     if(domain == 10)
         domain = AF_INET6;
     int ans = socket(domain, type, protocol);
-    if(ans < 0)
-        return ans;
-    *(int*)(per_fd_resources[ans] = resource_alloc(sizeof(int), res_fd)) = ans;
-    return ans;
+    return register_fd(ans);
 }
 
 union bsd_addr
@@ -640,6 +719,11 @@ void linux_addr_to_bsd_addr(const struct linux_sockaddr* addr, union bsd_addr* b
         bsd_addr->addr_un.sun_family = AF_UNIX;
         dbg_printf("%s(AF_UNIX, \"%s\")\n", fn, addr_un->sun_path);
         char* pp = build_fake_path(addr_un->sun_path);
+        if(!pp)
+        {
+            *bsd_len = 0;   /* callers fail the call */
+            return;
+        }
         strncpy(bsd_addr->addr_un.sun_path, pp, sizeof(bsd_addr->addr_un.sun_path));
         bsd_addr->addr_un.sun_path[sizeof(bsd_addr->addr_un.sun_path)-1] = 0;
         *bsd_len = sizeof(bsd_addr->addr_un);
@@ -812,22 +896,31 @@ int impl_ioctl(int fd, int cmd, void* data)
 
 int impl_accept(int sock, struct linux_sockaddr* addr, socklen_t* l)
 {
+    int ans;
     if(!addr || !l)
     {
-        int ans = accept(sock, 0, 0);
+        ans = accept(sock, 0, 0);
         dbg_printf("accept(%d, NULL) = %d\n", sock, ans);
-        return ans;
     }
-    union bsd_addr a_b;
-    union linux_addr a_l;
-    socklen_t ll = sizeof(a_b);
-    int ans = accept(sock, &a_b.addr, &ll);
-    bsd_addr_to_linux_addr(&a_b.addr, &a_l, &ll, "accept");
-    if(ll > *l)
-        ll = *l;
-    memcpy(addr, &a_l, ll);
-    dbg_printf("accept(%d, ...) = %d\n", sock, ans);
-    return ans;
+    else
+    {
+        union bsd_addr a_b;
+        union linux_addr a_l;
+        socklen_t ll = sizeof(a_b);
+        ans = accept(sock, &a_b.addr, &ll);
+        if(ans >= 0)
+        {
+            bsd_addr_to_linux_addr(&a_b.addr, &a_l, &ll, "accept");
+            if(ll > *l)
+                ll = *l;
+            memcpy(addr, &a_l, ll);
+        }
+        dbg_printf("accept(%d, ...) = %d\n", sock, ans);
+    }
+    /* Register the accepted fd as a resource so resource_collect closes
+       it at impl_exit / my_exit. Without this, every accept inside the
+       daemon's hamachid setjmp/longjmp loop leaks a kernel fd. */
+    return register_fd(ans);
 }
 
 ssize_t impl_send(int fd, void* data, size_t sz, int flags)
@@ -902,14 +995,17 @@ void bsd_to_linux_addrinfo(struct host_addrinfo* arg, struct linux_addrinfo** an
     while(arg)
     {
         struct laax* i = resource_alloc(sizeof(*i), res_addrinfo);
-        socklen_t l;
+        if(!i)
+            break; /* return the entries converted so far, NULL-terminated */
         i->ai.ai_flags = arg->ai_flags;
         i->ai.ai_family = (arg->ai_family==AF_INET6?10:arg->ai_family);
         i->ai.ai_socktype = arg->ai_socktype;
         i->ai.ai_protocol = arg->ai_protocol;
         bsd_addr_to_linux_addr(arg->ai_addr, &i->sa, &i->ai.ai_addrlen, "getaddrinfo");
         i->ai.ai_addr = &i->sa.addr;
-        i->ai.ai_canonname = strdup(arg->ai_canonname);
+        /* getaddrinfo only fills ai_canonname on the first entry, and only
+           with AI_CANONNAME: strdup(NULL) would crash on every other result. */
+        i->ai.ai_canonname = arg->ai_canonname ? strdup(arg->ai_canonname) : 0;
         *ans = (struct linux_addrinfo*)i;
         ans = &i->ai.ai_next;
         arg = arg->ai_next;
