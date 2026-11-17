@@ -22,6 +22,7 @@
 #include <net/netisr.h>
 #include <netinet/in.h>
 #include <stddef.h>
+#include "tun_ioctl.h"
 
 #ifdef PS4
 #define bpfattach(...)
@@ -42,6 +43,31 @@
 struct malloc_type* get_M_TEMP(void);
 struct pr_usrreqs* get_udp_usrreqs(void);
 
+/* The cdev is created once per console boot (first payload load) and is
+   never destroyed. Destroying it from the cdevpriv
+   destructor self-deadlocks, and a re-loaded payload page would restart its
+   slot tables at zero and collide with interfaces of the previous page.
+
+   Death protocol:
+   - announced stop: the process that holds /dev/tun arms teardown_intent
+     with TUN_IOC_ARM_TEARDOWN just before it exits. The last close then
+     runs the full teardown in opaque_free.
+   - any other death (crash, kill, power-off, where the system kills the
+     process without a signal it can handle): no ioctl, so opaque_free only
+     detaches the interface and deliberately leaks the socket pair and the
+     opaque instead of calling soclose(), which can sleep, in the middle of
+     the power-off sequence. */
+volatile int teardown_intent = 0;
+
+/* Forward declarations of state used by opaque_free's unhook path. The
+   actual definitions live further down with the network-hook code. */
+extern int(*old_udp_send)(struct socket*, int, struct mbuf*, struct sockaddr*, struct mbuf*, struct thread*);
+extern volatile int udp_hooked;
+extern volatile int hook_passthrough;
+extern volatile int hook_refs;
+extern volatile int hook_removed;
+int new_udp_send(struct socket*, int, struct mbuf*, struct sockaddr*, struct mbuf*, struct thread*);
+
 asm("uma_zfree_arg:\nret");
 asm("m_free_ext:\nret");
 
@@ -50,6 +76,11 @@ void m_free(struct mbuf*);
 
 static volatile int used[10] = {0};
 static struct ifnet* volatile ifaces[10] = {0};
+/* Number of new_udp_send walks currently using each iface slot.
+   opaque_free waits for it to drop to zero before freeing the ifnet:
+   FreeBSD 9's if_detach does not wait for callers already inside the
+   interface, it only replaces if_output/if_input with stubs. */
+static volatile int iface_refs[10] = {0};
 
 int acquire_idx(void)
 {
@@ -81,6 +112,33 @@ struct ifnet* acquire_iface(int i)
 struct ifnet* release_iface(int i, struct ifnet* iface)
 {
     atomic_store_rel_ptr((volatile intptr_t*)(ifaces+i), (intptr_t)iface);
+}
+
+/* Reader-friendly access for the new_udp_send walk. Multiple readers can
+   hold the iface concurrently; opaque_free spins on iface_refs before
+   freeing. Returns NULL if the slot is empty OR the destructor is in
+   progress (slot == IFACE_ACQUIRED). */
+struct ifnet* acquire_iface_reader(int i)
+{
+    for(;;)
+    {
+        struct ifnet* ans = ifaces[i];
+        if(ans == 0 || ans == IFACE_ACQUIRED)
+            return 0;
+        /* Count ourselves first, then check the slot again: either
+           opaque_free sees the count and waits, or the slot has changed
+           and we give up. */
+        atomic_add_int(&iface_refs[i], 1);
+        if(ifaces[i] == ans)
+            return ans;
+        atomic_subtract_int(&iface_refs[i], 1);
+        return 0;
+    }
+}
+
+void release_iface_reader(int i)
+{
+    atomic_subtract_int(&iface_refs[i], 1);
 }
 
 typedef volatile int tinylock;
@@ -117,9 +175,13 @@ int tun_output(struct ifnet* i, struct mbuf* m, struct sockaddr* a, struct route
     if(a->sa_family == AF_UNSPEC)
         a->sa_family = *(typeof(&a->sa_family))a->sa_data;
     size_t sz = m_length(m, NULL);
+    /* Runs in the network output path (also from the netisr thread, with
+       op->lock held): never sleep, drop the packet if memory is short. */
+    unsigned char* data = NULL;
     if(a->sa_family == AF_INET && sz <= 65536)
+        data = malloc(sz, get_M_TEMP(), M_NOWAIT);
+    if(data)
     {
-        unsigned char* data = malloc(sz, get_M_TEMP(), M_WAITOK);
         m_copydata(m, 0, sz, data);
         struct iovec iov = {data, sz};
         struct uio uio = {
@@ -131,7 +193,7 @@ int tun_output(struct ifnet* i, struct mbuf* m, struct sockaddr* a, struct route
             .uio_rw = UIO_WRITE,
             .uio_td = NULL
         };
-        int q = sosend(op->sender, NULL, &uio, NULL, NULL, MSG_DONTWAIT, curthread);
+        sosend(op->sender, NULL, &uio, NULL, NULL, MSG_DONTWAIT, curthread);
         free(data, get_M_TEMP());
     }
     mtx_unlock(&op->lock);
@@ -139,40 +201,89 @@ int tun_output(struct ifnet* i, struct mbuf* m, struct sockaddr* a, struct route
     return 0;
 }
 
-void opaque_free(void* o)
+/* Removes the pru_send hook once no interface is left (protocol described
+   above new_udp_send). It never sleeps, so it is also safe during the
+   power-off sequence. Called by both exits of opaque_free; tun_open
+   installs the hook again. */
+static void unhook_pru_send_if_last(void)
 {
-    //TODO: may be racey
-    struct opaque* op = (struct opaque*)o;
-    printf("[tun] shutting down...\n");
-    mtx_lock(&op->lock);
-    acquire_iface(op->idx);
-    atomic_store_rel_ptr((intptr_t*)(ifaces+op->idx), 0);
-    printf("[tun] tun%d: in destructor\n", op->idx);
-    soshutdown(op->receiver, SHUT_RDWR);
-    printf("[tun] receiver shut down\n");
-    tiny_lock(&op->free_lock);
-#ifdef IFNET_CACHE
-    if_down(op->iface);
-    op->iface->if_softc = 0;
-    printf("[tun] now down!\n");
-#else
+    if(!udp_hooked || hook_removed)
+        return;
+    for(int i = 0; i < 10; i++)
+        if(ifaces[i])
+            return; /* a live iface still needs broadcast duplication */
+    hook_passthrough = 1;
+    for(volatile int spin = 0; spin < 8000000 && hook_refs != 0; spin++)
+        ;
+    get_udp_usrreqs()->pru_send = old_udp_send;
+    hook_removed = 1;
+    printf("[tun] pru_send unhooked (residual refs=%d)\n", hook_refs);
+}
+
+/* Frees the ifnet only when no new_udp_send walk still references it; with
+   readers left after the bounded drain, the detached ifnet is leaked rather
+   than freed under them (the drain is bounded so that a death inside the
+   power-off sequence can never spin forever). */
+static void detach_iface(struct opaque* op)
+{
     bpfdetach(op->iface);
     if_detach(op->iface);
-    if_free(op->iface);
-    printf("[tun] freed!\n");
-#endif
-    soclose(op->sender);
-    printf("[tun] closed #1\n");
-    soclose(op->receiver);
-    printf("[tun] closed #2\n");
-    printf("[tun] free(0x%llx) [idx = %d]\n", op, op->idx);
-    tiny_unlock(&op->free_lock);
-    mtx_unlock(&op->lock);
-    mtx_destroy(&op->lock);
-    free(op, get_M_TEMP());
-    printf("[tun] opaque freed\n");
+    if(iface_refs[op->idx] == 0)
+        if_free(op->iface);
+    else
+        printf("[tun] tun%d: %d reader(s) left, detached ifnet leaked\n",
+               op->idx, iface_refs[op->idx]);
+}
+
+void opaque_free(void* o)
+{
+    struct opaque* op = (struct opaque*)o;
     int idx = op->idx;
+
+    /* The intent belongs to this death only (see the header comment). */
+    int announced = __atomic_exchange_n(&teardown_intent, 0, __ATOMIC_ACQ_REL);
+    printf("[tun] close: slot %d - %s\n", idx,
+           announced ? "announced stop" : "unannounced death");
+
+    /* Empty the slot so no new broadcast walk can pick this iface up, then
+       wait (bounded, without sleeping) for walks already in progress. */
+    acquire_iface(idx);
+    atomic_store_rel_ptr((intptr_t*)(ifaces+idx), 0);
+    for(volatile int spin = 0; spin < 4000000 && iface_refs[idx] != 0; spin++)
+        ;
+
+    /* tun_output bails out on a NULL softc. Plain store: op->lock may be
+       held by the thread being torn down. */
+    op->iface->if_softc = 0;
+
+    if(announced)
+    {
+        /* Daemon stopped from the GUI while the system is fully up: full
+           teardown. Both AF_UNIX ends are shut down first, otherwise soclose
+           on the connected datagram pair can sleep forever. */
+        soshutdown(op->receiver, SHUT_RDWR); /* wakes a blocked tun_read */
+        soshutdown(op->sender, SHUT_RDWR);
+        tiny_lock(&op->free_lock);
+        detach_iface(op);
+        soclose(op->sender);
+        soclose(op->receiver);
+        tiny_unlock(&op->free_lock);
+        mtx_destroy(&op->lock);
+        free(op, get_M_TEMP());
+        release_idx(idx);
+        unhook_pru_send_if_last();
+        printf("[tun] tun%d: full teardown complete\n", idx);
+        return;
+    }
+
+    /* Any other death, possibly inside the power-off sequence: remove the
+       interface (and with it the 25.x address and its routes), but leak the
+       socket pair and the opaque: soclose() is the call that can sleep.
+       The interface is detached, so its name and slot can be reused. */
+    detach_iface(op);
     release_idx(idx);
+    unhook_pru_send_if_last();
+    printf("[tun] tun%d: interface detached, sockets and opaque leaked\n", idx);
 }
 
 #ifdef IFNET_CACHE
@@ -183,15 +294,22 @@ struct opaque* opaque_alloc(struct thread* td, int idx)
 {
     struct opaque* op = malloc(sizeof(struct opaque), get_M_TEMP(), M_ZERO|M_WAIT);
     printf("[tun] opaque = 0x%llx\n", op);
+    if(!op)
+        return 0;
     mtx_init(&op->lock, "tun op->lock", NULL, MTX_DEF);
     op->free_lock = 0;
     mtx_lock(&op->lock);
     tiny_lock(&op->free_lock);
     op->idx = idx;
     printf("[tun] .idx = %d\n", idx);
-    socreate(AF_UNIX, &op->sender, SOCK_DGRAM, 0, td->td_ucred, td);
+    /* A failed socreate leaves a NULL socket that soconnect2 would
+       dereference (kernel panic). Release what is held instead and let
+       open() fail. */
+    if(socreate(AF_UNIX, &op->sender, SOCK_DGRAM, 0, td->td_ucred, td))
+        goto fail;
     printf("[tun] .sender = 0x%llx\n", op->sender);
-    socreate(AF_UNIX, &op->receiver, SOCK_DGRAM, 0, td->td_ucred, td);
+    if(socreate(AF_UNIX, &op->receiver, SOCK_DGRAM, 0, td->td_ucred, td))
+        goto fail_receiver;
     printf("[tun] .receiver = 0x%llx\n", op->receiver);
     soconnect2(op->sender, op->receiver);
     soconnect2(op->receiver, op->sender);
@@ -199,6 +317,8 @@ struct opaque* opaque_alloc(struct thread* td, int idx)
     op->iface = ifnet_cache[idx];
 #else
     op->iface = if_alloc(IFT_OTHER);
+    if(!op->iface)
+        goto fail_iface;
     op->iface->if_flags |= IFF_BROADCAST;
     if_initname(op->iface, "tun", idx);
     op->iface->if_softc = NULL;
@@ -214,22 +334,56 @@ struct opaque* opaque_alloc(struct thread* td, int idx)
     release_iface(idx, op->iface);
     mtx_unlock(&op->lock);
     return op;
+fail_iface:
+    soclose(op->receiver);
+fail_receiver:
+    soclose(op->sender);
+fail:
+    tiny_unlock(&op->free_lock);
+    mtx_unlock(&op->lock);
+    mtx_destroy(&op->lock);
+    free(op, get_M_TEMP());
+    printf("[tun] opaque_alloc failed, open() fails\n");
+    return 0;
 }
 
 int tun_open(struct cdev* cdev, int oflags, int devtype, struct thread* td)
 {
+    /* The previous daemon's death removed the broadcast hook: install it
+       again. hook_passthrough is cleared after the store, so a packet sent
+       in between is only forwarded, not duplicated. */
+    if(hook_removed)
+    {
+        get_udp_usrreqs()->pru_send = new_udp_send;
+        hook_passthrough = 0;
+        hook_removed = 0;
+        printf("[tun] pru_send hooked again\n");
+    }
+    /* A new daemon never inherits the teardown request of an earlier one. */
+    __atomic_store_n(&teardown_intent, 0, __ATOMIC_RELEASE);
     int i = acquire_idx();
     if(i < 0)
         return (ENOMEM);
-    return devfs_set_cdevpriv(opaque_alloc(td, i), opaque_free);
+    struct opaque* op = opaque_alloc(td, i);
+    if(!op)
+    {
+        release_idx(i);
+        return (ENOMEM);
+    }
+    return devfs_set_cdevpriv(op, opaque_free);
 }
 
 int tun_read(struct cdev* cdev, struct uio* uio, int ioflag)
 {
     struct opaque* o = NULL;
     devfs_get_cdevpriv((void**)&o);
+    /* Never blocks (TUN_CAP_NONBLOCKING_READ): select() on the device blocks
+       on the PS4, so the loader reads it until it is empty, then waits in
+       TUN_IOC_WAIT_PACKET. This also means free_lock is never held across a
+       sleep. */
+    int flags = MSG_DONTWAIT;
     tiny_lock(&o->free_lock);
-    int ans = soreceive(o->receiver, NULL, uio, NULL, NULL, 0);
+    int ans = soreceive(o->receiver, NULL, uio, NULL, NULL, &flags);
     tiny_unlock(&o->free_lock);
     return ans;
 }
@@ -267,8 +421,50 @@ int tun_write(struct cdev* cdev, struct uio* uio, int ioflag)
 
 int tun_ioctl(struct cdev* dev, u_long cmd, caddr_t data, int fflag, struct thread* td)
 {
-    printf("ioctl(0x%llx, 0x%llx, 0x%llx, %d, 0x%llx)\n", dev, cmd, data, fflag, td);
-    if((unsigned int)cmd == 0x4004beef)
+    if((unsigned int)cmd == TUN_IOC_GET_CAPS)
+    {
+        *(int*)data = TUN_CAP_NONBLOCKING_READ | TUN_CAP_WAIT_PACKET;
+        return (0);
+    }
+    if((unsigned int)cmd == TUN_IOC_WAIT_PACKET)
+    {
+        /* The loader's waiter thread sleeps here, then wakes the engine's
+           event loop, which reads the packets without blocking (tun_read).
+           A peek of one byte leaves the datagram queued. No free_lock: the
+           ioctl holds a reference on the file, so opaque_free cannot run
+           before it returns. */
+        struct opaque* o = NULL;
+        devfs_get_cdevpriv((void**)&o);
+        char byte;
+        struct iovec iov = {&byte, 1};
+        struct uio uio = {
+            .uio_iov = &iov,
+            .uio_iovcnt = 1,
+            .uio_offset = 0,
+            .uio_resid = 1,
+            .uio_segflg = UIO_SYSSPACE,
+            .uio_rw = UIO_READ,
+            .uio_td = td
+        };
+        int flags = MSG_PEEK;
+        *(int*)data = 0;
+        int error = soreceive(o->receiver, NULL, &uio, NULL, NULL, &flags);
+        /* Nothing peeked: the socket can receive no more. Reported as an
+           error, so that the waiter pauses instead of calling again at once. */
+        if(!error && uio.uio_resid)
+            error = EPIPE;
+        return error;
+    }
+    if((unsigned int)cmd == TUN_IOC_ARM_TEARDOWN)
+    {
+        /* The next opaque_free does the full teardown instead of only
+           detaching the interface. Handled before devfs_get_cdevpriv: it
+           only touches a global. */
+        teardown_intent = 1;
+        printf("[tun] full teardown armed\n");
+        return (0);
+    }
+    if((unsigned int)cmd == TUN_IOC_GET_INDEX)
     {
         struct opaque* o = NULL;
         devfs_get_cdevpriv((void**)&o);
@@ -301,43 +497,85 @@ struct cdevsw tun_vtable = {
 
 int(*old_udp_send)(struct socket*, int, struct mbuf*, struct sockaddr*, struct mbuf*, struct thread*);
 
-int new_udp_send(struct socket* so, int flags, struct mbuf* m, struct sockaddr* addr, struct mbuf* control, struct thread* td)
-{
-    struct sockaddr_in* sin = (void*)addr;
-    if(sin && sin->sin_family == AF_INET && sin->sin_addr.s_addr == INADDR_BROADCAST)
-    {
-        for(int i = 0; i < 10; i++)
-        {
-            struct ifnet* iface = acquire_iface(i);
-            if(!iface)
-                continue;
-            mtx_lock(&IF_ADDR_MTX(*iface));
-            struct ifaddr* ia;
-            TAILQ_FOREACH(ia, &iface->if_addrhead, ifa_link)
-            {
+/* UDP send hook: a broadcast to 255.255.255.255 is also sent to the
+   broadcast address of every tun interface, so that LAN game discovery
+   reaches the Hamachi network.
+
+   The hook is removed when the last interface goes away, so that no
+   kernel change is left installed at power-off. Removal never sleeps:
+   1. hook_passthrough = 1: callers go straight to the original function.
+   2. Wait, bounded and without sleeping, for hook_refs (calls already
+      inside the hook) to reach zero.
+   3. Store the original pointer back into udp_usrreqs->pru_send. The
+      8-byte store is atomic on x86-64, and both pointers stay valid since
+      the payload page is never freed.
+   tun_open installs the hook again for the next daemon. */
+volatile int udp_hooked = 0;
+volatile int hook_passthrough = 0;
+volatile int hook_refs = 0;
+volatile int hook_removed = 0;
+
 #ifdef PS4
-                struct ifaddr* ia2 = *(void**)(((unsigned long long)ia)+208); //wtf is this??
+/* Sony's struct ifaddr has 0x18 more bytes than FreeBSD 9's before ifa_ifp,
+   so the list link ifa_link is at +208 instead of where the headers put it
+   (on 10.50, if_detach unlinks an address at +208 and ip_output reads
+   ia_ifp at +0xc8). ifa_addr and ifa_broadaddr come first and keep their
+   offsets. */
+#define IFA_NEXT(ia) (*(struct ifaddr**)((char*)(ia) + 208))
 #else
-                struct ifaddr* ia2 = ia;
+#define IFA_NEXT(ia) TAILQ_NEXT((ia), ifa_link)
 #endif
-                if(!ia2 || !ia2->ifa_broadaddr || ia2->ifa_broadaddr->sa_family != AF_INET)
-                {
-                    printf("[tun] tun%d: wtf: invalid address\n", i);
-                    continue;
-                }
-                struct sockaddr_in sin2 = *sin;
-                sin2.sin_addr = ((struct sockaddr_in*)ia2->ifa_broadaddr)->sin_addr;
-                printf("[tun] tun%d: sendtoing to %x:%hx\n", i, sin2.sin_addr.s_addr, sin2.sin_port);
-                struct mbuf* m2 = (m ? m_dup(m, M_WAITOK) : 0);
-                struct mbuf* c2 = (control ? m_dup(control, M_WAITOK) : 0);
-                int rv;
-                if((rv = old_udp_send(so, flags, m2, (void*)&sin2, c2, td)))
-                    printf("[tun] tun%d: could not sendto: %d\n", i, rv);
-            }
-            mtx_unlock(&IF_ADDR_MTX(*iface));
-            release_iface(i, iface);
+#define MAX_BROADCASTS 4
+
+/* Sends a copy of the datagram (m, control) to the IPv4 broadcast address
+   of each tun interface, through the caller's socket and to the same
+   port. */
+static void send_to_tun_broadcasts(struct socket* so, int flags, struct mbuf* m, const struct sockaddr_in* sin,
+                                   struct mbuf* control, struct thread* td)
+{
+    for(int i = 0; i < 10; i++)
+    {
+        /* acquire_iface_reader bumps iface_refs[i], so opaque_free
+           does not free this ifnet while it is in use here. */
+        struct ifnet* iface = acquire_iface_reader(i);
+        if(!iface)
+            continue;
+        /* Collect the IPv4 broadcast addresses under the address lock,
+           then send without it: sending runs the whole output path
+           (ip_output, tun_output) and m_dup(M_WAITOK) may sleep. */
+        struct in_addr bcast[MAX_BROADCASTS];
+        int nbcast = 0;
+        mtx_lock(&IF_ADDR_MTX(*iface));
+        for(struct ifaddr* ia = TAILQ_FIRST(&iface->if_addrhead); ia && nbcast < MAX_BROADCASTS; ia = IFA_NEXT(ia))
+            if(ia->ifa_broadaddr && ia->ifa_broadaddr->sa_family == AF_INET)
+                bcast[nbcast++] = ((struct sockaddr_in*)ia->ifa_broadaddr)->sin_addr;
+        mtx_unlock(&IF_ADDR_MTX(*iface));
+        release_iface_reader(i);
+        for(int k = 0; k < nbcast; k++)
+        {
+            struct sockaddr_in sin2 = *sin;
+            sin2.sin_addr = bcast[k];
+            /* No printf per packet: games can broadcast dozens of
+               packets per second and would flood the klog. Only errors
+               are logged. */
+            struct mbuf* m2 = (m ? m_dup(m, M_WAITOK) : 0);
+            struct mbuf* c2 = (control ? m_dup(control, M_WAITOK) : 0);
+            int rv;
+            if((rv = old_udp_send(so, flags, m2, (void*)&sin2, c2, td)))
+                printf("[tun] tun%d: could not sendto: %d\n", i, rv);
         }
     }
+}
+
+int new_udp_send(struct socket* so, int flags, struct mbuf* m, struct sockaddr* addr, struct mbuf* control, struct thread* td)
+{
+    if(hook_passthrough)
+        return old_udp_send(so, flags, m, addr, control, td);
+    atomic_add_int(&hook_refs, 1);
+    struct sockaddr_in* sin = (void*)addr;
+    if(sin && sin->sin_family == AF_INET && sin->sin_addr.s_addr == INADDR_BROADCAST)
+        send_to_tun_broadcasts(so, flags, m, sin, control, td);
+    atomic_subtract_int(&hook_refs, 1);
     return old_udp_send(so, flags, m, addr, control, td);
 }
 
@@ -357,16 +595,41 @@ int main(struct thread* td)
         printf("[tun] tun%d preallocated\n", i);
     }
 #endif
-    struct cdev* tun;
+    struct cdev* tun = 0;
     tun_vtable.d_open = tun_open;
     tun_vtable.d_read = tun_read;
     tun_vtable.d_write = tun_write;
     tun_vtable.d_ioctl = tun_ioctl;
     tun_vtable.d_poll = tun_poll;
     tun_vtable.d_name = "tun";
-    old_udp_send = get_udp_usrreqs()->pru_send;
-    get_udp_usrreqs()->pru_send = new_udp_send;
-    make_dev_p(MAKEDEV_CHECKNAME | MAKEDEV_WAITOK, &tun, &tun_vtable, 0, UID_ROOT, GID_WHEEL, 0600, "tun");
+    /* The payload can be loaded several times in one boot: each load is a
+       fresh copy with zeroed globals, while the previous copy stays mapped
+       and keeps working. The cdev is created first and the hook installed
+       only if this copy owns it. Otherwise old_udp_send would be set to
+       the previous copy's new_udp_send, and the first broadcast would
+       recurse until the kernel stack overflows. */
+    int md_err = make_dev_p(MAKEDEV_CHECKNAME | MAKEDEV_WAITOK, &tun, &tun_vtable, 0, UID_ROOT, GID_WHEEL, 0600, "tun");
+    if(md_err)
+    {
+        /* EEXIST: /dev/tun belongs to an earlier copy, whose cdev and hook
+           use that copy's tables. This copy does nothing, and in particular
+           leaves pru_send alone: a hook here would walk tables that the
+           live cdev never fills. */
+        printf("[tun] make_dev_p error %d, an earlier payload owns /dev/tun\n", md_err);
+        return 0;
+    }
+    /* This copy owns the cdev: hook pru_send. */
+    struct pr_usrreqs* ur = get_udp_usrreqs();
+    if(ur->pru_send != new_udp_send)
+    {
+        /* The cdev is never destroyed, so make_dev_p() only succeeds on the
+           first load of the boot: nothing has hooked pru_send before us and
+           the current value IS the kernel's original udp_send. */
+        old_udp_send = ur->pru_send;
+        ur->pru_send = new_udp_send;
+        printf("[tun] pru_send hooked\n");
+    }
+    udp_hooked = 1;
     printf("[tun] Goodbye, kernel world!\n");
     return 0;
 }

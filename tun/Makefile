@@ -12,7 +12,7 @@ blob.elf: main.c crt.o
 blob.bin: blob.elf
 	objcopy blob.elf --only-section .text --only-section .data --only-section .bss --only-section .rodata -O binary blob.bin
 
-blob-ps4-%.elf: main.c crt-ps4-%.o
+blob-ps4-%.elf: main.c tun_ioctl.h crt-ps4-%.o
 	gcc -DPS4 -D_KERNEL -DFIRMWARE=$* -isystem ../freebsd-headers -nostdinc -nostdlib -static crt-ps4-$*.o main.c -o blob-ps4-$*.elf -ffreestanding -fPIE -mno-red-zone -g
 
 blob-ps4-%.bin: blob-ps4-%.elf
