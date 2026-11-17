@@ -1,0 +1,19 @@
+# The build runs on Linux (WSL): scripts, Makefiles and sources must keep LF
+# line endings even in a Windows checkout with core.autocrlf=true.
+* text=auto eol=lf
+*.bat text eol=crlf
+
+# Stored with CRLF in the original repository: kept byte for byte.
+app/app/graphics.cpp -text
+app/app/graphics.h -text
+app/link.x -text
+pkg/pkg.gp4 -text
+
+*.bin binary
+*.elf binary
+*.pkg binary
+*.png binary
+*.ttf binary
+*.sfo binary
+*.tar binary
+*.tgz binary

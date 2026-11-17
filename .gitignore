@@ -1,0 +1,11 @@
+# Build outputs
+blobs/hamachid
+blobs/cpp.o
+blobs/cpp.elf
+app/eboot.bin
+app/app/x64/
+ldr/ldr
+tun/*.o
+tun/blob-ps4-*.bin
+tun/blob-ps4-*.elf
+pkg/*.pkg
