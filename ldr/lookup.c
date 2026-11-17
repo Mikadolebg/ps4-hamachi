@@ -106,7 +106,9 @@ extern char impl_strdup[];
 extern char __ctype_b_loc[];
 extern char __ctype_tolower_loc[];
 extern char impl_getpeername[];
+extern char impl_pthread_mutex_unlock[];
 extern char impl_pthread_once[];
+extern char impl_pthread_mutex_lock[];
 extern char impl_syscall[];
 extern char linux_libc_single_threaded;
 void empty(){}
@@ -203,8 +205,10 @@ struct symbol_desc symbols[] = {
     {"poll", poll, 1},
     {"pthread_create", pthread_create, 1},
     {"pthread_exit", pthread_exit, 1},
+    /* init/lock/unlock: Linux-ABI mutexes (linux_mutex.c). */
     {"pthread_mutex_init", impl_pthread_mutex_init, 1},
-    {"pthread_mutex_lock", pthread_mutex_lock, 1},
+    {"pthread_mutex_lock", impl_pthread_mutex_lock, 1},
+    {"pthread_mutex_unlock", impl_pthread_mutex_unlock, 1},
     {"pthread_once", impl_pthread_once, 1},
     {"puts", puts, 1},
     {"qsort", qsort, 1},

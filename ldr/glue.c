@@ -1044,11 +1044,6 @@ ssize_t impl_write(int fd, const void* buf, size_t cnt)
         return write(fd, buf, cnt);
 }
 
-int impl_pthread_mutex_init(void)
-{
-    return 0;
-}
-
 int impl_gethostname(char* tgt, int l)
 {
     if(l < 10)

@@ -58,5 +58,6 @@ want resources && prove resources proofs/resources.c -DSTEPS=3 \
 # (no unwinding assertions: a spin loop is unbounded by nature). A failed
 # CAS attempt leaves the state unchanged, so further retries reach no state
 # that the bounded run has not already explored.
+want linux_mutex && prove_concurrent linux_mutex proofs/linux_mutex.c --unwind 3
 want pthread_once && prove_concurrent pthread_once proofs/pthread_once.c --unwind 3
 exit $status
