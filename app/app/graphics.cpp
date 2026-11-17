@@ -57,21 +57,28 @@ bool Scene2D::Init(size_t memSize, int numFrameBuffers)
 		return false;
 	}
 	
+	/* Each failure below releases what the previous steps acquired. */
 	if(!initFlipQueue())
 	{
 		printf("Failed to initialize flip queue: %s\n", strerror(errno));
+		sceVideoOutClose(this->video);
 		return false;
 	}
 	
 	if(!allocateVideoMem(memSize, 0x200000))
 	{
 		printf("Failed to allocate video memory: %s\n", strerror(errno));
+		sceKernelDeleteEqueue(this->flipQueue);
+		sceVideoOutClose(this->video);
 		return false;
 	}
 	
 	if(!allocateFrameBuffers(numFrameBuffers))
 	{
 		printf("Failed to allocate frame buffers: %s\n", strerror(errno));
+		deallocateVideoMem();
+		sceKernelDeleteEqueue(this->flipQueue);
+		sceVideoOutClose(this->video);
 		return false;
 	}
 	
@@ -86,14 +93,21 @@ bool Scene2D::initFlipQueue()
 	if(rc < 0)
 		return false;
 		
-	sceVideoOutAddFlipEvent(flipQueue, this->video, 0);
+	/* Without the flip event, FrameWait() would block forever on an
+	   untimed sceKernelWaitEqueue that can never be signalled. */
+	if(sceVideoOutAddFlipEvent(flipQueue, this->video, 0) < 0)
+	{
+		sceKernelDeleteEqueue(flipQueue);
+		return false;
+	}
 	return true;
 }
 
 bool Scene2D::allocateFrameBuffers(int num)
 {
-	// Allocate frame buffers array
-	this->frameBuffers = new char*[num];
+	// Allocate frame buffers array (value-initialized: deallocateVideoMem
+	// may run on a partial allocation)
+	this->frameBuffers = new char*[num]();
 	
 	// Set the display buffers
 	for(int i = 0; i < num; i++)
@@ -151,7 +165,9 @@ bool Scene2D::allocateVideoMem(size_t size, int alignment)
 
 void Scene2D::deallocateVideoMem()
 {
-	// Free the direct memory
+	// Unmap, then free the direct memory
+	if(this->videoMem && this->directMemAllocationSize)
+		sceKernelMunmap(this->videoMem, this->directMemAllocationSize);
 	sceKernelReleaseDirectMemory(this->directMemOff, this->directMemAllocationSize);
 	
 	// Zero out meta data
@@ -160,8 +176,8 @@ void Scene2D::deallocateVideoMem()
 	this->directMemOff = 0;
 	this->directMemAllocationSize = 0;
 	
-	// Free the frame buffer array
-	delete this->frameBuffers;
+	// Free the frame buffer array (allocated with new[])
+	delete[] this->frameBuffers;
 	this->frameBuffers = 0;
 }
 
@@ -188,8 +204,10 @@ void Scene2D::FrameWait(int frameID)
 	{
 		OrbisVideoOutFlipStatus flipStatus;
 		
-		// Get the flip status and check the arg for the given frame ID
-		sceVideoOutGetFlipStatus(video, &flipStatus);
+		// Get the flip status and check the arg for the given frame ID.
+		// On failure flipStatus is undefined: stop waiting.
+		if(sceVideoOutGetFlipStatus(video, &flipStatus) < 0)
+			break;
 		
 		if(flipStatus.flipArg == frameID)
 			break;
@@ -264,15 +282,29 @@ void Scene2D::DrawPixel(int x, int y, Color color)
 
 void Scene2D::DrawRectangle(int x, int y, int w, int h, Color color)
 {
-	int xPos, yPos;
+	/* Encodes the color once, then fills each row with one run of stores
+	   (same pixels as calling DrawPixel for each one, much faster on a
+	   full-screen background). */
+	if(x < 0) { w += x; x = 0; }
+	if(y < 0) { h += y; y = 0; }
+	if(x + w > this->width)  w = this->width - x;
+	if(y + h > this->height) h = this->height - y;
+	if(w <= 0 || h <= 0)
+		return;
+	if(this->tintPercent)
+		color = tinted(color, this->tintColor, this->tintPercent);
 	
-	// Draw row-by-row, column-by-column
-	for(yPos = y; yPos < y + h; yPos++)
+	uint32_t encodedColor = 0x80000000u
+		+ ((uint32_t)color.r << 16)
+		+ ((uint32_t)color.g << 8)
+		+ (uint32_t)color.b;
+	uint32_t* fb = (uint32_t*)this->frameBuffers[this->activeFrameBufferIdx];
+
+	for(int row = 0; row < h; row++)
 	{
-		for(xPos = x; xPos < x + w; xPos++)
-		{
-			DrawPixel(xPos, yPos, color);
-		}
+		uint32_t* p = fb + (size_t)(y + row) * this->width + x;
+		for(int col = 0; col < w; col++)
+			p[col] = encodedColor;
 	}
 }
 

@@ -50,14 +50,16 @@ static void flip()
     curFrame++;
 }
 
+static const char kTitle[] = "LogMeIn Hamachi (unofficial)";
+
 static void drawSkeleton()
 {
     Color blue = {128, 128, 255};
     Color white = {255, 255, 255};
-    for(int i = 0; i < 1080; i++)
-        for(int j = 0; j < 1920; j++)
-            scene->DrawPixel(j, i, i<60?blue:white);
-    scene->DrawText((char*)"LogMeIn Hamachi (unofficial)", face, 0, 40, blue, white);
+    /* Title bar, then the white background. */
+    scene->DrawRectangle(0, 0, 1920, TITLE_H, blue);
+    scene->DrawRectangle(0, TITLE_H, 1920, 1080 - TITLE_H, white);
+    scene->DrawText((char*)kTitle, face, SAFE_X, TITLE_BASE, blue, white);
 }
 
 static void drawExclamationMark()
@@ -844,9 +846,13 @@ static void zoomStep(int dir)
     close(fd);
 }
 
+extern "C" void trace_log(const char* fmt, ...);
+
 extern "C" void gui_init(void)
 {
-    scene->Init(1920*1080*4*2, 2);
+    /* Nothing can be drawn without it: at least leave a trace. */
+    if(!scene->Init(1920*1080*4*2, 2))
+        trace_log("gui: video init failed, nothing can be drawn");
     scene->SetActiveFrameBuffer(0);
     scene->FrameBufferClear();
     OrbisUserServiceInitializeParams param;
