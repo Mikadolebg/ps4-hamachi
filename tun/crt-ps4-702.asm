@@ -228,3 +228,6 @@ add rax, 0x1a88348
 ret
 
 ; ...
+
+; No executable stack: without this note, ld assumes the object needs one.
+section .note.GNU-stack noalloc noexec nowrite progbits
