@@ -43,6 +43,37 @@
 struct malloc_type* get_M_TEMP(void);
 struct pr_usrreqs* get_udp_usrreqs(void);
 
+#if defined(PS4) && FIRMWARE < 400
+/* Before 4.00 no kernel code references udp_usrreqs in a way that locates
+   it, so the payload reads it from a UDP socket of its own:
+   so->so_proto->pr_usrreqs (Sony's struct socket has so_proto at +0x28,
+   not where the headers put it). The first call, from main() at load
+   time, looks it up; later calls, including the unhook during power-off,
+   only return the result. If the lookup fails, a table that nothing uses
+   takes the hook: broadcasts are then not duplicated. */
+static struct pr_usrreqs udp_usrreqs_unused;
+
+struct pr_usrreqs* get_udp_usrreqs(void)
+{
+    static struct pr_usrreqs* found;
+    if(!found)
+    {
+        struct thread* td = curthread;
+        struct socket* so = NULL;
+        found = &udp_usrreqs_unused;
+        if(socreate(AF_INET, &so, SOCK_DGRAM, IPPROTO_UDP, td->td_ucred, td) == 0 && so)
+        {
+            struct protosw* proto = *(struct protosw**)((char*)so + 0x28);
+            if(proto && proto->pr_usrreqs)
+                found = proto->pr_usrreqs;
+            soclose(so);
+        }
+        printf("[tun] udp_usrreqs %s\n", found == &udp_usrreqs_unused ? "not found" : "found");
+    }
+    return found;
+}
+#endif
+
 /* The cdev is created once per console boot (first payload load) and is
    never destroyed. Destroying it from the cdevpriv
    destructor self-deadlocks, and a re-loaded payload page would restart its
