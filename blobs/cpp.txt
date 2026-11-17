@@ -148,7 +148,7 @@ struct symbol_desc _start[] = {
     {"_ZTTSt19basic_istringstreamIcSt11char_traitsIcESaIcEE", _ZTTSt19basic_istringstreamIcSt11char_traitsIcESaIcEE, 0},
     {"_ZTVN10__cxxabiv117__class_type_infoE", _ZTVN10__cxxabiv117__class_type_infoE, 0},
     {"_ZTVN10__cxxabiv120__si_class_type_infoE", _ZTVN10__cxxabiv120__si_class_type_infoE, 0},
-    {"_ZTVN10__cxxabiv121__vmi_class_type_infoE", _ZTVN10__cxxabiv121__vmi_class_type_infoE, 1},
+    {"_ZTVN10__cxxabiv121__vmi_class_type_infoE", _ZTVN10__cxxabiv121__vmi_class_type_infoE, 0},
     {"_ZTVSt15basic_streambufIcSt11char_traitsIcEE", _ZTVSt15basic_streambufIcSt11char_traitsIcEE, 0},
     {"_ZTVSt15basic_stringbufIcSt11char_traitsIcESaIcEE", _ZTVSt15basic_stringbufIcSt11char_traitsIcESaIcEE, 0},
     {"_ZTVSt19basic_istringstreamIcSt11char_traitsIcESaIcEE", _ZTVSt19basic_istringstreamIcSt11char_traitsIcESaIcEE, 0},

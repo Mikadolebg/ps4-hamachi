@@ -54,4 +54,9 @@ want() { [ "$only" = all ] || [ "$only" = "$1" ]; }
 
 want resources && prove resources proofs/resources.c -DSTEPS=3 \
     --malloc-may-fail --malloc-fail-null --unwind 5 --unwinding-assertions
+# Concurrent proofs: every interleaving, retry loops bounded by --unwind
+# (no unwinding assertions: a spin loop is unbounded by nature). A failed
+# CAS attempt leaves the state unchanged, so further retries reach no state
+# that the bounded run has not already explored.
+want pthread_once && prove_concurrent pthread_once proofs/pthread_once.c --unwind 3
 exit $status

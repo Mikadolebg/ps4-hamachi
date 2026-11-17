@@ -17,6 +17,10 @@
 //undo fbsd defines
 #undef stdout
 extern FILE* stdout;
+#undef stderr
+extern FILE* stderr;
+#undef stdin
+extern FILE* stdin;
 #undef res_search
 typeof(__res_search) res_search;
 #undef inet_addr
@@ -102,10 +106,18 @@ extern char impl_strdup[];
 extern char __ctype_b_loc[];
 extern char __ctype_tolower_loc[];
 extern char impl_getpeername[];
+extern char impl_pthread_once[];
+extern char impl_syscall[];
+extern char linux_libc_single_threaded;
 void empty(){}
 unsigned long long zero = 0;
 
+/* Data symbols: `value` points at the 8 bytes an R_X86_64_COPY copies, and
+   is also the address an R_X86_64_GLOB_DAT must hold (see ldr.c). The
+   engine sees FILE* values as "pointer to a native FILE*" (glue.c). */
 FILE** p_stdout = &stdout;
+FILE** p_stderr = &stderr;
+FILE** p_stdin = &stdin;
 
 //NOTE: this list must be sorted in ASCII order!
 struct symbol_desc symbols[] = {
@@ -117,6 +129,7 @@ struct symbol_desc symbols[] = {
     {"__fxstat", impl___fxstat64, 1}, // same on x86_64
     {"__fxstat64", impl___fxstat64, 1},
     {"__gmon_start__", 0, 1},
+    {"__libc_single_threaded", &linux_libc_single_threaded, 0},
     {"__libc_start_main", impl___libc_start_main, 1},
     {"__memcpy_chk", impl___memcpy_chk, 1},
     {"__printf_chk", impl___printf_chk, 1},
@@ -192,6 +205,7 @@ struct symbol_desc symbols[] = {
     {"pthread_exit", pthread_exit, 1},
     {"pthread_mutex_init", impl_pthread_mutex_init, 1},
     {"pthread_mutex_lock", pthread_mutex_lock, 1},
+    {"pthread_once", impl_pthread_once, 1},
     {"puts", puts, 1},
     {"qsort", qsort, 1},
     {"rand", rand, 1},
@@ -208,6 +222,8 @@ struct symbol_desc symbols[] = {
     {"snprintf", snprintf, 1},
     {"socket", impl_socket, 1},
     {"sscanf", sscanf, 1},
+    {"stderr", &p_stderr, 0},
+    {"stdin", &p_stdin, 0},
     {"stdout", &p_stdout, 0},
     {"strchr", strchr, 1},
     {"strcmp", strcmp, 1},
@@ -221,6 +237,7 @@ struct symbol_desc symbols[] = {
     {"strrchr", strrchr, 1},
     {"strstr", strstr, 1},
     {"strtol", strtol, 1},
+    {"syscall", impl_syscall, 1},
     {"system", impl_system, 1},
     {"time", time, 1},
     {"tolower", tolower, 1},
@@ -312,4 +329,36 @@ void* lookup_data(const char* name, void* tgt)
     static long long counter = 1;
     long long ans = counter++ << 32 | 0xdeadbeef;
     return (void*)ans;
+}
+
+/* R_X86_64_COPY: the executable owns a copy of st_size bytes of the object.
+   lookup_data() only ever copies 8 bytes, which is right for stdout/optarg
+   but leaves every virtual slot of the C++ vtables hamachid copies
+   (basic_ios 32 B, streambuf/stringbuf 128 B, type_info vtables 88 B...)
+   NULL. Copy the whole object for known data symbols; other symbols go
+   through lookup_data(). */
+void lookup_copy(const char* name, void* tgt, unsigned long long size)
+{
+    struct symbol_desc* x = lookup(name);
+    if(x && !x->is_fn && size)
+    {
+        memcpy(tgt, x->value, size);
+        x->reloc_addr = tgt;
+        return;
+    }
+    *(void**)tgt = lookup_data(name, tgt);
+}
+
+/* R_X86_64_GLOB_DAT: the GOT slot holds the symbol's ADDRESS. For a known
+   data symbol that is the variable itself, or the executable's COPY of it
+   once one exists (lookup_data with tgt == 0) -- never a function stub,
+   whose code bytes would otherwise be read as data. Other symbols resolve
+   as functions. In the shipped binaries, the data case covers cpp.elf's
+   __libc_single_threaded and stderr. */
+void* lookup_glob_dat(const char* name)
+{
+    struct symbol_desc* x = lookup(name);
+    if(x && !x->is_fn)
+        return lookup_data(name, 0);
+    return lookup_function(name);
 }

@@ -23,6 +23,14 @@ int readall(int fd, void* b, int cnt)
 
 void* lookup_function(const char* name);
 void* lookup_data(const char* name, void* tgt);
+void* lookup_glob_dat(const char* name);
+void lookup_copy(const char* name, void* tgt, unsigned long long size);
+
+/* Elf64_Sym.st_size: st_name(4) st_info(1) st_other(1) st_shndx(2) st_value(8) */
+static unsigned long long symbol_size(unsigned long long sym)
+{
+    return *(unsigned long long*)(sym + 16);
+}
 
 int load_elf(const char* path, unsigned long long* entry)
 {
@@ -152,8 +160,10 @@ int load_elf(const char* path, unsigned long long* entry)
         //printf("%016llx %016llx %016llx %s\n", a, b, c, (char*)name);
         unsigned int kind = (unsigned int)b;
         if(kind == 5)
-            *(void**)a = lookup_data((const char*)name, (void*)a);
-        else if(kind == 6 || kind == 7)
+            lookup_copy((const char*)name, (void*)a, symbol_size(sym));
+        else if(kind == 6)
+            *(void**)a = lookup_glob_dat((const char*)name);
+        else if(kind == 7)
             *(void**)a = lookup_function((const char*)name);
         else
         {
@@ -173,7 +183,7 @@ int load_elf(const char* path, unsigned long long* entry)
         unsigned int kind = (unsigned int)b;
         if(kind == 6);
         else if(kind == 5)
-            *(void**)a = lookup_data((const char*)name, (void*)a);
+            lookup_copy((const char*)name, (void*)a, symbol_size(sym));
         else if(kind == 7)
             *(void**)a = lookup_function((const char*)name);
         else
