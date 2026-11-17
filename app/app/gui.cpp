@@ -3,6 +3,7 @@
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
 #include <orbis/ImeDialog.h>
+#include <orbis/libkernel.h>
 
 //std::stringstream debugLogStream;
 
@@ -130,16 +131,93 @@ static void drawNetworkListToolbox()
     scene->DrawText((char*)"Dump logs to USB", face, 330 + w1 + w2 + w3, 1065, white, black);
 }
 
-static unsigned int pollPad()
+/* The bits of the pad's buttons that the app reads. The pad also reports
+   bits of the system's: the PS button (0x10000), and
+   SCE_PAD_BUTTON_INTERCEPTED (0x80000000) while the system has the pad
+   (its menus, the home screen), when the rest is not the user's input. */
+#define PAD_APP_BUTTONS (ORBIS_PAD_BUTTON_L3 | ORBIS_PAD_BUTTON_R3 | ORBIS_PAD_BUTTON_OPTIONS \
+    | ORBIS_PAD_BUTTON_UP | ORBIS_PAD_BUTTON_RIGHT | ORBIS_PAD_BUTTON_DOWN | ORBIS_PAD_BUTTON_LEFT \
+    | ORBIS_PAD_BUTTON_L2 | ORBIS_PAD_BUTTON_R2 | ORBIS_PAD_BUTTON_L1 | ORBIS_PAD_BUTTON_R1 \
+    | ORBIS_PAD_BUTTON_TRIANGLE | ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_CROSS | ORBIS_PAD_BUTTON_SQUARE \
+    | ORBIS_PAD_BUTTON_TOUCH_PAD)
+#define PAD_BUTTON_INTERCEPTED 0x80000000u
+
+/* The right stick pushed up, down or right: keys of its own, on bits
+   above those of the buttons. */
+#define PAD_RSTICK_UP    0x1000000
+#define PAD_RSTICK_DOWN  0x2000000
+#define PAD_RSTICK_RIGHT 0x4000000
+static_assert(!(PAD_APP_BUTTONS & (PAD_RSTICK_UP | PAD_RSTICK_DOWN | PAD_RSTICK_RIGHT)),
+              "stick keys on bits of buttons");
+
+/* The sticks as keys, past a deflection of 50 from the neutral position
+   (128), in the one direction a stick is pushed the most: a push to the
+   right that drifts up stays Right. The left stick acts as the d-pad (UP,
+   DOWN, LEFT or RIGHT), the right one gives PAD_RSTICK_UP, PAD_RSTICK_DOWN
+   or PAD_RSTICK_RIGHT. */
+static unsigned int sticksAsKeys(const OrbisPadData& data)
+{
+    unsigned int b = 0;
+    int x = (int)data.leftStick.x - 128;
+    int y = (int)data.leftStick.y - 128;
+    if(abs(x) > abs(y))
+    {
+        if(x < -50) b |= ORBIS_PAD_BUTTON_LEFT;
+        if(x >  50) b |= ORBIS_PAD_BUTTON_RIGHT;
+    }
+    else
+    {
+        if(y < -50) b |= ORBIS_PAD_BUTTON_UP;
+        if(y >  50) b |= ORBIS_PAD_BUTTON_DOWN;
+    }
+    int rx = (int)data.rightStick.x - 128;
+    int ry = (int)data.rightStick.y - 128;
+    if(abs(rx) > abs(ry))
+    {
+        if(rx > 50) b |= PAD_RSTICK_RIGHT;
+    }
+    else
+    {
+        if(ry < -50) b |= PAD_RSTICK_UP;
+        if(ry >  50) b |= PAD_RSTICK_DOWN;
+    }
+    return b;
+}
+
+#define PAD_POLL_MS 16
+
+/* The keys held now: the app's buttons and the sticks. None while the
+   system has the pad, or if the pad cannot be read. */
+static unsigned int readKeys()
 {
     OrbisPadData data;
-    do
-        scePadReadState(padHandle, &data);
-    while(data.buttons);
-    do
-        scePadReadState(padHandle, &data);
-    while(!data.buttons);
-    return data.buttons;
+    if(scePadReadState(padHandle, &data) < 0 || (data.buttons & PAD_BUTTON_INTERCEPTED))
+        return 0;
+    return (data.buttons & PAD_APP_BUTTONS) | sticksAsKeys(data);
+}
+
+/* Waits for the keys to be released, then for a new press, polling at
+   about 60 Hz so that a menu does not keep a CPU core busy. With
+   timeout_ms != 0, returns 0 if nothing was pressed within that time. */
+static unsigned int pollPadFor(unsigned int timeout_ms)
+{
+    unsigned int keys;
+    while(readKeys())
+        sceKernelUsleep(PAD_POLL_MS * 1000);
+    unsigned int waited_ms = 0;
+    while(!(keys = readKeys()))
+    {
+        if(timeout_ms && waited_ms >= timeout_ms)
+            return 0;
+        sceKernelUsleep(PAD_POLL_MS * 1000);
+        waited_ms += PAD_POLL_MS;
+    }
+    return keys;
+}
+
+static unsigned int pollPad()
+{
+    return pollPadFor(0);
 }
 
 static void drawInput(int y, int margin, Color bgColor, Color borderColor, Color textColor, const char* text)
