@@ -441,6 +441,17 @@ int impl_unlink(const char* path)
     return ans;
 }
 
+/* rename: used by hamachid's log rotation ("<log>.old"). */
+int impl_rename(const char* from, const char* to)
+{
+    char* pf = build_fake_path(from);
+    char* pt = pf ? build_fake_path(to) : NULL;
+    int ans = (pf && pt) ? rename(pf, pt) : -1;
+    free(pf);
+    free(pt);
+    return ans;
+}
+
 static fd_set epoll_in;
 static fd_set epoll_out;
 static fd_set epoll_err;
@@ -1120,3 +1131,53 @@ char* impl_strdup(const char* s)
     strncpy(ans, s, l+1);
     return ans;
 }
+
+/* === libc functions imported by hamachid (an unresolved import becomes
+   an abort() stub, see stub_gen.c) === */
+
+/* pthread_cancel: called only by azure_check's destructor (0x4cc10b) to stop
+   its worker thread. The worker finishes on its own within ~250 ms, so a
+   no-op is safe; the native cancel would unwind glibc-built frames. */
+int impl_pthread_cancel(void* t) { (void)t; return 0; }
+
+/* popen: hamachid's only call (0x4c209d) runs
+   `cat /etc/resolv.conf | grep search | sed ...` to read DNS search domains,
+   and hands the result to fgets() without a NULL check. There is no shell on
+   a PS4: report failure; impl_fgets() accepts the NULL stream. */
+FILE* impl_popen(const char* cmd, const char* mode)
+{
+    (void)cmd; (void)mode;
+    errno = 38; /* ENOSYS */
+    return NULL;
+}
+
+/* fgets on a loader FILE handle (a pointer to the native FILE*). */
+char* impl_fgets(char* s, int sz, FILE* f)
+{
+    if(!s || sz <= 0 || !f) return NULL;
+    FILE* real = *(FILE**)f;
+    int i = 0;
+    while(i < sz - 1)
+    {
+        char c;
+        size_t n = fread(&c, 1, 1, real);
+        if(n != 1) break;
+        s[i++] = c;
+        if(c == '\n') break;
+    }
+    if(i == 0) return NULL;
+    s[i] = 0;
+    return s;
+}
+
+/* getnameinfo: hamachid's only call (0x50b686, reverse DNS in its resolver
+   thread) just skips the result on any non-zero return. */
+#define LINUX_EAI_FAIL (-4)
+int impl_getnameinfo(const void* sa, socklen_t salen, char* host, socklen_t hostlen,
+                     char* serv, socklen_t servlen, int flags)
+{
+    (void)sa; (void)salen; (void)host; (void)hostlen;
+    (void)serv; (void)servlen; (void)flags;
+    return LINUX_EAI_FAIL;
+}
+

@@ -107,6 +107,43 @@ extern char __ctype_b_loc[];
 extern char __ctype_tolower_loc[];
 extern char impl_getpeername[];
 extern char impl_pthread_mutex_unlock[];
+extern char impl_pthread_cancel[];
+extern char impl_popen[];
+extern char impl_fgets[];
+extern char impl_getnameinfo[];
+extern char impl___memset_chk[];
+extern char impl___strcat_chk[];
+extern char impl___strncpy_chk[];
+extern char impl_backtrace[];
+extern char impl_backtrace_symbols[];
+extern char impl_dlclose[];
+extern char impl_dlerror[];
+extern char impl_dlopen[];
+extern char impl_dlsym[];
+extern char impl_feof[];
+extern char impl_ferror[];
+extern char impl_fputc[];
+extern char impl_fputs[];
+extern char impl_fseek[];
+extern char impl_ftell[];
+extern char impl_getpwuid[];
+extern char impl_gmtime_r[];
+extern char impl_if_freenameindex[];
+extern char impl_if_indextoname[];
+extern char impl_if_nameindex[];
+extern char impl_if_nametoindex[];
+extern char impl_isalnum[];
+extern char impl_mktime[];
+extern char impl_perror[];
+extern char impl_rename[];
+extern char impl_strsignal[];
+extern char impl_tcgetattr[];
+extern char impl_tcsetattr[];
+extern char impl_toupper[];
+extern char impl_towlower[];
+extern char impl_wait[];
+extern char impl_wcslen[];
+extern char impl_wmemcmp[];
 extern char impl_pthread_once[];
 extern char impl_pthread_create[];
 extern char impl_pthread_exit[];
@@ -133,56 +170,83 @@ struct symbol_desc symbols[] = {
     {"__fxstat", impl___fxstat64, 1}, // same on x86_64
     {"__fxstat64", impl___fxstat64, 1},
     {"__gmon_start__", 0, 1},
+    {"__isoc99_sscanf", sscanf, 1},
     {"__libc_single_threaded", &linux_libc_single_threaded, 0},
     {"__libc_start_main", impl___libc_start_main, 1},
     {"__memcpy_chk", impl___memcpy_chk, 1},
+    {"__memset_chk", impl___memset_chk, 1},
     {"__printf_chk", impl___printf_chk, 1},
     {"__res_search", res_search, 1},
     {"__snprintf_chk", impl___snprintf_chk, 1},
     {"__sprintf_chk", impl___sprintf_chk, 1},
+    {"__strcat_chk", impl___strcat_chk, 1},
     {"__strcpy_chk", impl___strcpy_chk, 1},
+    {"__strncpy_chk", impl___strncpy_chk, 1},
     {"__vfprintf_chk", impl___vfprintf_chk, 1},
     {"__vprintf_chk", impl___vprintf_chk, 1},
     {"__vsnprintf_chk", impl___vsnprintf_chk, 1},
+    {"__xstat", impl___xstat64, 1},
     {"__xstat64", impl___xstat64, 1},
     {"accept", impl_accept, 1},
+    {"backtrace", impl_backtrace, 1},
+    {"backtrace_symbols", impl_backtrace_symbols, 1},
     {"bind", impl_bind, 1},
     {"chmod", impl_chmod, 1},
     {"close", impl_close, 1},
     {"connect", impl_connect, 1},
     {"daemon", impl_daemon, 1},
+    {"dlclose", impl_dlclose, 1},
+    {"dlerror", impl_dlerror, 1},
+    {"dlopen", impl_dlopen, 1},
+    {"dlsym", impl_dlsym, 1},
     {"epoll_create", impl_epoll_create, 1},
     {"epoll_ctl", impl_epoll_ctl, 1},
     {"epoll_wait", impl_epoll_wait, 1},
     {"exit", impl_exit, 1},
     {"fclose", impl_fclose, 1},
     {"fcntl", impl_fcntl, 1},
+    {"feof", impl_feof, 1},
+    {"ferror", impl_ferror, 1},
     {"fflush", impl_fflush, 1},
+    {"fgets", impl_fgets, 1},
     {"fileno", impl_fileno, 1},
     {"flock", flock, 1},
+    {"fopen", impl_fopen64, 1},
     {"fopen64", impl_fopen64, 1},
+    {"fputc", impl_fputc, 1},
+    {"fputs", impl_fputs, 1},
     {"fread", impl_fread, 1},
     {"free", impl_free, 1},
     {"freeaddrinfo", impl_freeaddrinfo, 1},
+    {"fseek", impl_fseek, 1},
     {"fsync", fsync, 1},
+    {"ftell", impl_ftell, 1},
     {"fwrite", impl_fwrite, 1},
     {"getaddrinfo", impl_getaddrinfo, 1},
     {"getenv", impl_getenv, 1},
     {"gethostname", impl_gethostname, 1},
+    {"getnameinfo", impl_getnameinfo, 1},
     {"getopt", impl_getopt, 1},
     /* getpeername < getpid in ASCII order: lookup_in() is a binary search,
        and a misplaced entry resolves to an abort stub. */
     {"getpeername", impl_getpeername, 1},
     {"getpid", getpid, 1},
+    {"getpwuid", impl_getpwuid, 1},
     {"getsockname", impl_getsockname, 1},
     {"getsockopt", impl_getsockopt, 1},
     {"gettimeofday", gettimeofday, 1},
     {"getuid", impl_getuid, 1},
+    {"gmtime_r", impl_gmtime_r, 1},
     {"htonl", htonl, 1},
     {"htons", htons, 1},
+    {"if_freenameindex", impl_if_freenameindex, 1},
+    {"if_indextoname", impl_if_indextoname, 1},
+    {"if_nameindex", impl_if_nameindex, 1},
+    {"if_nametoindex", impl_if_nametoindex, 1},
     {"inet_addr", inet_addr, 1},
     {"inet_ntop", inet_ntop, 1},
     {"ioctl", impl_ioctl, 1},
+    {"isalnum", impl_isalnum, 1},
     {"isspace", isspace, 1},
     {"listen", listen, 1},
     {"localtime", impl_localtime, 1},
@@ -193,6 +257,7 @@ struct symbol_desc symbols[] = {
     {"memmove", memmove, 1},
     {"memset", memset, 1},
     {"mkdir", impl_mkdir, 1},
+    {"mktime", impl_mktime, 1},
     {"ns_initparse", ns_initparse, 1},
     {"ns_msg_getflag", ns_msg_getflag, 1},
     {"ns_parserr", ns_parserr, 1},
@@ -203,8 +268,11 @@ struct symbol_desc symbols[] = {
     {"opterr", &zero, 0},
     {"optind", &zero, 0},
     {"optopt", &zero, 0},
+    {"perror", impl_perror, 1},
     {"pipe", pipe, 1},
     {"poll", poll, 1},
+    {"popen", impl_popen, 1},
+    {"pthread_cancel", impl_pthread_cancel, 1},
     /* create/exit: thread accounting around the native calls (thread_diag.c). */
     {"pthread_create", impl_pthread_create, 1},
     {"pthread_exit", impl_pthread_exit, 1},
@@ -220,18 +288,22 @@ struct symbol_desc symbols[] = {
     {"realloc", impl_realloc, 1},
     {"recv", impl_recv, 1},
     {"recvfrom", impl_recvfrom, 1},
+    {"rename", impl_rename, 1},
     {"send", impl_send, 1},
     {"sendto", impl_sendto, 1},
     {"setsockopt", impl_setsockopt, 1},
+    {"shutdown", shutdown, 1},
     {"sigaction", impl_sigaction, 1},
     {"sigemptyset", impl_sigemptyset, 1},
     {"signal", impl_signal, 1},
+    {"sleep", sleep, 1},
     {"snprintf", snprintf, 1},
     {"socket", impl_socket, 1},
     {"sscanf", sscanf, 1},
     {"stderr", &p_stderr, 0},
     {"stdin", &p_stdin, 0},
     {"stdout", &p_stdout, 0},
+    {"strcasecmp", strcasecmp, 1},
     {"strchr", strchr, 1},
     {"strcmp", strcmp, 1},
     {"strcpy", strcpy, 1},
@@ -242,15 +314,24 @@ struct symbol_desc symbols[] = {
     {"strncmp", strncmp, 1},
     {"strncpy", strncpy, 1},
     {"strrchr", strrchr, 1},
+    {"strsignal", impl_strsignal, 1},
     {"strstr", strstr, 1},
     {"strtol", strtol, 1},
+    {"strtoul", strtoul, 1},
     {"syscall", impl_syscall, 1},
     {"system", impl_system, 1},
+    {"tcgetattr", impl_tcgetattr, 1},
+    {"tcsetattr", impl_tcsetattr, 1},
     {"time", time, 1},
     {"tolower", tolower, 1},
+    {"toupper", impl_toupper, 1},
+    {"towlower", impl_towlower, 1},
     {"uname", impl_uname, 1},
     {"unlink", impl_unlink, 1},
     {"usleep", usleep, 1},
+    {"wait", impl_wait, 1},
+    {"wcslen", impl_wcslen, 1},
+    {"wmemcmp", impl_wmemcmp, 1},
     {"write", impl_write, 1},
 };
 
