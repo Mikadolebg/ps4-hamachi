@@ -10,4 +10,7 @@ them when an exit is emulated, to prevent memory leaks.
 void* resource_alloc(size_t sz, void(*free)(void*));
 void* resource_realloc(void* h, size_t sz);
 void resource_free(void* h);
+/* Remove a resource without running its destructor (for an object already
+   closed or released successfully by its owner). */
+void resource_forget(void* h);
 void resource_collect(void);
