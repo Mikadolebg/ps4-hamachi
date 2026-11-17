@@ -19,7 +19,10 @@
 #include <sys/un.h>
 #include <netdb.h>
 #include "linux_structs.h"
+#include "../tun/tun_ioctl.h"
 #include "handles.h"
+#include "tun_wait.h"
+#include "sock_wait.h"
 #undef fileno
 int fileno(FILE*);
 #undef stdout
@@ -36,6 +39,7 @@ extern FILE* stderr;
 void impl_exit(int);
 void my_exit(int);
 static void reset_engine_state(void);
+static void reset_pipe_state(void);
 void thread_diag_report(const char* when);
 int thread_diag_alive(void);
 extern FILE* log_handle; /* defined below */
@@ -69,6 +73,7 @@ int impl___cxa_atexit(void(*f)(void*), void* o, void* d)
 void impl___libc_start_main(int(*main)(int, const char**), int _1, void* _2, void(*init)(void), void(*fini)(void), void(*rtld_fini)(void), void* stack_end)
 {
     is_main_thread = 1;
+    reset_pipe_state();
     report_engine_threads("engine start");
     init();
     impl_exit(main(my_argc, my_argv));
@@ -503,13 +508,28 @@ int impl_rename(const char* from, const char* to)
     return ans;
 }
 
-static fd_set epoll_in;
-static fd_set epoll_out;
-static fd_set epoll_err;
+static char epoll_registered[FD_SETSIZE];
+static unsigned int epoll_events[FD_SETSIZE]; /* event mask of the last ADD/MOD */
+static int epoll_maxfd = -1;                   /* highest fd ever registered */
 static linux_epoll_data_t epoll_per_fd_data[FD_SETSIZE];
 
 static int tun_fd = -1;
+
+/* State of the epoll emulation (see impl_epoll_wait). */
+static int pipe_peer[FD_SETSIZE];        /* other end of a pipe, -1 if none */
+static char pipe_hupped[FD_SETSIZE];     /* the other end was closed (until this end is) */
+static char connect_pending[FD_SETSIZE]; /* non-blocking connect in progress */
+static int tun_nonblocking;              /* driver reads never block */
+static int tun_may_have_data;            /* next tun read may return a packet */
+
 static void* epoll_rs;
+
+static void reset_pipe_state(void)
+{
+    for(int i = 0; i < FD_SETSIZE; i++)
+        pipe_peer[i] = -1;
+    memset(pipe_hupped, 0, sizeof(pipe_hupped));
+}
 
 /* Called after resource_collect(): every tracked descriptor is closed, so
    the next engine generation must not inherit any per-fd bookkeeping. */
@@ -517,7 +537,14 @@ static void reset_engine_state(void)
 {
     memset(per_fd_resources, 0, sizeof(per_fd_resources));
     memset(epoll_per_fd_data, 0, sizeof(epoll_per_fd_data));
+    memset(epoll_registered, 0, sizeof(epoll_registered));
+    memset(epoll_events, 0, sizeof(epoll_events));
+    epoll_maxfd = -1;
+    memset(connect_pending, 0, sizeof(connect_pending));
+    reset_pipe_state();
     tun_fd = -1;
+    tun_nonblocking = 0;
+    tun_may_have_data = 0;
     epoll_rs = 0;
 }
 
@@ -545,6 +572,26 @@ int impl_close(int fd)
     per_fd_resources[fd] = 0;
     if(fd == tun_fd)
         tun_fd = -1;
+    /* Linux removes a closed descriptor from the epoll set; select() would
+       otherwise fail the whole wait with EBADF. */
+    if(fd < FD_SETSIZE)
+    {
+        epoll_registered[fd] = 0;
+        epoll_events[fd] = 0;
+        connect_pending[fd] = 0;
+        /* Closing one end of a pipe is how hamachid's worker threads report
+           completion: the PS4 never reports the surviving end as readable,
+           so impl_epoll_wait synthesizes the EOF. */
+        int peer = pipe_peer[fd];
+        if(peer >= 0 && peer < FD_SETSIZE && pipe_peer[peer] == fd)
+        {
+            pipe_hupped[peer] = 1;
+            pipe_peer[peer] = -1;
+            ldr_wake_epoll();
+        }
+        pipe_peer[fd] = -1;
+        pipe_hupped[fd] = 0;
+    }
     resource_forget(resource);
     return close(fd);
 }
@@ -567,9 +614,9 @@ int impl_epoll_create(int sz)
         errno = ENOMEM;
         return -1;
     }
-    FD_ZERO(&epoll_in);
-    FD_ZERO(&epoll_out);
-    FD_ZERO(&epoll_err);
+    memset(epoll_registered, 0, sizeof(epoll_registered));
+    memset(epoll_events, 0, sizeof(epoll_events));
+    epoll_maxfd = -1;
     return 65536;
 }
 
@@ -588,29 +635,17 @@ int impl_epoll_ctl(int fd, int op, int fd2, struct linux_epoll_event* e)
             errno = EFAULT;
             return -1;
         }
-        if(op == LINUX_EPOLL_CTL_MOD)
-        {
-            if(!(e->events & LINUX_EPOLLIN))
-                FD_SET(fd2, &epoll_in);
-            if(!(e->events & LINUX_EPOLLOUT))
-                FD_SET(fd2, &epoll_out);
-            if(!(e->events & LINUX_EPOLLERR))
-                FD_SET(fd2, &epoll_err);
-        }
-        if(e->events & LINUX_EPOLLIN)
-            FD_SET(fd2, &epoll_in);
-        if(e->events & LINUX_EPOLLOUT)
-            FD_SET(fd2, &epoll_out);
-        if(e->events & LINUX_EPOLLERR)
-            FD_SET(fd2, &epoll_err);
+        epoll_registered[fd2] = 1;
+        epoll_events[fd2] = e->events;
         epoll_per_fd_data[fd2] = e->data;
+        if(fd2 > epoll_maxfd)
+            epoll_maxfd = fd2;
         return 0;
     }
     if(op == LINUX_EPOLL_CTL_DEL)
     {
-        FD_CLR(fd2, &epoll_in);
-        FD_CLR(fd2, &epoll_out);
-        FD_CLR(fd2, &epoll_err);
+        epoll_registered[fd2] = 0;
+        epoll_events[fd2] = 0;
         epoll_per_fd_data[fd2] = (linux_epoll_data_t){0};
         return 0;
     }
@@ -620,6 +655,133 @@ int impl_epoll_ctl(int fd, int op, int fd2, struct linux_epoll_event* e)
 
 int tuntap_has_fake_pkt();
 
+/* epoll emulation.
+
+   Observed on the console (FW 10.50): the PS4's select()/poll() block
+   indefinitely, even with a zero timeout, as soon as the set contains the
+   tun fd or a pipe, and a pipe whose write end was closed is never reported
+   readable. A single blocking select() over every registered fd therefore
+   freezes the engine (the daemon stops answering its IPC socket and the GUI
+   hangs on "Launching daemon..."). Instead, the wait is a select() on the
+   sockets only, plus the loader's wake-up socket (tun_wait.c), and the
+   other descriptors are reported from the loader's own state:
+   - sockets: the classes (EPOLLIN, EPOLLOUT) in the fd's mask, from the
+     select();
+   - pipes: only the EOF is reported, synthesized by impl_close() when the
+     other end is closed (how hamachid's worker threads report completion);
+     EPOLLOUT, if asked for, is always reported;
+   - tun: the driver reads without blocking (TUN_CAP_NONBLOCKING_READ), so
+     the fd is reported readable as long as reads return packets (hamachid
+     reads it once per event, 0x504b80, and ignores a failed read). Once a
+     read finds it empty, the waiter of tun_wait.c, when started, sleeps in
+     the driver and wakes the select() at the next packet. Without it (an
+     older payload still loaded has no TUN_CAP_WAIT_PACKET), the device is
+     looked at again after every EPOLL_POLL_MS of sleep. The loader's fake
+     ARP packets are reported at once; writes never block, so EPOLLOUT is
+     always reported;
+   - non-blocking connect: EPOLLERR instead of EPOLLOUT when SO_ERROR is set.
+   Like Linux, only the classes in the fd's mask are reported (plus EPOLLHUP
+   and EPOLLERR). hamachid sets EPOLLOUT in the mask (EPOLL_CTL_MOD) while it
+   has data waiting to be sent, and waits for EPOLLOUT before sending more.
+   Every wake-up source ends the sleep at once; EPOLL_SLEEP_MS only bounds
+   a single select() as a safety net. The sleep itself is sock_wait.c's:
+   it lasts the whole time even when select() fails or returns early. */
+#define EPOLL_POLL_MS 50
+#define EPOLL_SLEEP_MS 500
+
+static int is_pipe(int fd)
+{
+    return pipe_peer[fd] >= 0 || pipe_hupped[fd];
+}
+
+/* Puts in r and w the sockets whose events are asked for, and the loader's
+   wake-up socket. Returns the nfds argument of select(). */
+static int socket_sets(fd_set* r, fd_set* w)
+{
+    FD_ZERO(r);
+    FD_ZERO(w);
+    int maxfd = -1;
+    for(int fd = 0; fd <= epoll_maxfd && fd < (int)FD_SETSIZE; fd++)
+    {
+        unsigned int want = epoll_events[fd];
+        if(!epoll_registered[fd] || fd == tun_fd || is_pipe(fd))
+            continue;
+        if(want & LINUX_EPOLLIN)
+            FD_SET(fd, r);
+        if(want & LINUX_EPOLLOUT)
+            FD_SET(fd, w);
+        if(want & (LINUX_EPOLLIN | LINUX_EPOLLOUT))
+            maxfd = fd;
+    }
+    int wake = tun_wait_fd();
+    if(wake >= 0 && wake < (int)FD_SETSIZE)
+    {
+        FD_SET(wake, r);
+        if(wake > maxfd)
+            maxfd = wake;
+    }
+    return maxfd + 1;
+}
+
+/* The events of one registered fd; r and w hold the ready sockets. */
+static unsigned int fd_events(int fd, const fd_set* r, const fd_set* w)
+{
+    unsigned int want = epoll_events[fd];
+    unsigned int got = 0;
+    if(fd == tun_fd)
+    {
+        if((want & LINUX_EPOLLIN) && (tuntap_has_fake_pkt() || (tun_nonblocking && tun_may_have_data)))
+            got |= LINUX_EPOLLIN;
+        return got | (want & LINUX_EPOLLOUT);
+    }
+    if(is_pipe(fd))
+    {
+        if(pipe_hupped[fd])
+            got |= LINUX_EPOLLHUP | (want & (LINUX_EPOLLIN | LINUX_EPOLLRDHUP));
+        return got | (want & LINUX_EPOLLOUT);
+    }
+    if(FD_ISSET(fd, r))
+        got |= LINUX_EPOLLIN;
+    if(FD_ISSET(fd, w))
+        got |= LINUX_EPOLLOUT;
+    if(connect_pending[fd] && (got & LINUX_EPOLLOUT))
+    {
+        connect_pending[fd] = 0;
+        int err = 0;
+        socklen_t len = sizeof(err);
+        if(getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err)
+            got = (got & ~LINUX_EPOLLOUT) | LINUX_EPOLLERR;
+    }
+    return got;
+}
+
+/* Waits up to wait_ms (0: just looks) for one of the sockets, then reports
+   the events of every registered fd. */
+static int collect_events(struct linux_epoll_event* ee, int maxevents, int wait_ms)
+{
+    fd_set r, w;
+    int nfds = socket_sets(&r, &w);
+    sock_wait(nfds, &r, &w, wait_ms);
+    int wake = tun_wait_fd();
+    if(wake >= 0 && wake < (int)FD_SETSIZE && FD_ISSET(wake, &r))
+    {
+        tun_wait_drain();
+        tun_may_have_data = 1; /* a packet, or another loader event */
+    }
+    else if(wait_ms && !tun_wait_active())
+        tun_may_have_data = 1; /* older payload: look at the device again */
+    int idx = 0;
+    for(int fd = 0; fd <= epoll_maxfd && fd < (int)FD_SETSIZE && idx < maxevents; fd++)
+    {
+        if(!epoll_registered[fd])
+            continue;
+        unsigned int got = fd_events(fd, &r, &w);
+        if(got)
+            ee[idx++] = (struct linux_epoll_event){got, epoll_per_fd_data[fd]};
+    }
+    return idx;
+}
+
 int impl_epoll_wait(int fd, struct linux_epoll_event* ee, int maxevents, int timeout)
 {
     if(fd != 65536 || !epoll_rs)
@@ -627,48 +789,60 @@ int impl_epoll_wait(int fd, struct linux_epoll_event* ee, int maxevents, int tim
         errno = EBADF;
         return -1;
     }
-    //printf("epoll_wait(%d, %d)...\n", maxevents, timeout);
-    struct timeval ts = {.tv_sec = timeout / 1000, .tv_usec = (timeout % 1000) * 1000};
-    fd_set r = epoll_in;
-    fd_set w = epoll_out;
-    fd_set x = epoll_err;
-    int need_fake = 0;
-    if(tun_fd >= 0 && FD_ISSET(tun_fd, &r) && tuntap_has_fake_pkt())
+    if(maxevents <= 0)
     {
-        ts.tv_sec = ts.tv_usec = 0;
-        timeout = 0;
-        need_fake = 1;
-    }
-    int nfds = select(FD_SETSIZE, &r, &w, &x, timeout == -1 ? NULL : &ts);
-    //printf("nfds = %d, errno = %d\n", nfds, errno);
-    if(nfds < 0)
+        errno = EINVAL;
         return -1;
-    int idx = 0;
-    for(int i = 0; i < FD_SETSIZE && idx < maxevents; i++)
+    }
+    long long deadline = timeout > 0 ? ldr_monotonic_ms() + timeout : 0;
+    int wait_ms = 0;
+    for(;;)
     {
-        if(idx < maxevents && FD_ISSET(i, &r))
+        int n = collect_events(ee, maxevents, wait_ms);
+        if(n > 0 || timeout == 0)
+            return n;
+        wait_ms = tun_wait_active() ? EPOLL_SLEEP_MS : EPOLL_POLL_MS;
+        if(timeout > 0)
         {
-            dbg_printf("epoll_wait: %d is readable\n", i);
-            ee[idx++] = (struct linux_epoll_event){LINUX_EPOLLIN, epoll_per_fd_data[i]};
-        }
-        else if(idx < maxevents && i == tun_fd && need_fake)
-        {
-            dbg_printf("epoll_wait: %d has fake data\n", i);
-            ee[idx++] = (struct linux_epoll_event){LINUX_EPOLLIN, epoll_per_fd_data[i]};
-        }
-        if(idx < maxevents && FD_ISSET(i, &w))
-        {
-            dbg_printf("epoll_wait: %d is writable\n", i);
-            ee[idx++] = (struct linux_epoll_event){LINUX_EPOLLOUT, epoll_per_fd_data[i]};
-        }
-        if(idx < maxevents && FD_ISSET(i, &x))
-        {
-            dbg_printf("epoll_wait: %d has errors\n", i);
-            ee[idx++] = (struct linux_epoll_event){LINUX_EPOLLERR, epoll_per_fd_data[i]};
+            long long left = deadline - ldr_monotonic_ms();
+            if(left <= 0)
+                return 0;
+            if(left < wait_ms)
+                wait_ms = (int)left;
         }
     }
-    //printf("epoll_wait(%d, %d) = %d\n", maxevents, timeout, idx);
-    return idx;
+}
+
+int impl_pipe(int fds[2])
+{
+    int ans = pipe(fds);
+    if(ans != 0)
+        return ans;
+    /* Track both ends so resource_collect() closes them when the engine
+       exits: hamachid creates a pipe per worker thread (azure_check, DNS),
+       and an untracked pipe would outlive every engine restart.
+       register_fd() closes a descriptor it cannot track. */
+    if(register_fd(fds[0]) < 0)
+    {
+        int saved = errno;
+        close(fds[1]);
+        errno = saved;
+        return -1;
+    }
+    if(register_fd(fds[1]) < 0)
+    {
+        int saved = errno;
+        impl_close(fds[0]);
+        errno = saved;
+        return -1;
+    }
+    if(fds[0] < FD_SETSIZE && fds[1] < FD_SETSIZE)
+    {
+        pipe_peer[fds[0]] = fds[1];
+        pipe_peer[fds[1]] = fds[0];
+        pipe_hupped[fds[0]] = pipe_hupped[fds[1]] = 0;
+    }
+    return 0;
 }
 
 int impl_socket(int domain, int type, int protocol)
@@ -795,6 +969,9 @@ int impl_connect(int sockfd, const struct linux_sockaddr* addr, socklen_t l)
         }
     }
     int ans = connect(sockfd, &bsd_addr.addr, bsd_len);
+    /* Completion of a non-blocking connect is reported by impl_epoll_wait. */
+    if(sockfd >= 0 && sockfd < FD_SETSIZE && (ans == 0 || errno == EINPROGRESS))
+        connect_pending[sockfd] = 1;
     if(errno == EINPROGRESS)
         errno = 115; // EINPROGRESS
     return ans;
@@ -824,6 +1001,13 @@ int impl_ioctl(int fd, int cmd, void* data)
             abort();
         }
         tun_fd = fd;
+        /* A payload loaded by an older build (it stays until the console
+           reboots) does not have the capability and blocks on reads: then
+           the tun fd is only reported for the fake ARP packets. */
+        int caps = 0;
+        tun_nonblocking = ioctl(fd, TUN_IOC_GET_CAPS, &caps) == 0
+                          && (caps & TUN_CAP_NONBLOCKING_READ);
+        tun_may_have_data = 1;
         dbg_printf("TUNSETIFF!\n");
         if(r->ifr_ifru.ifru_flags != (LINUX_IFF_TAP | LINUX_IFF_NO_PI))
         {
@@ -859,7 +1043,7 @@ int impl_ioctl(int fd, int cmd, void* data)
     else if(cmd == 35094 /*SIOCSIFADDR*/ || cmd == 35100 /*SIOCSIFNETMASK*/ || cmd == 35098 /*SIOCSIFBRDADDR*/)
     {
         int tun_idx = 0;
-        ioctl(tun_fd, 0x4004beef, &tun_idx);
+        ioctl(tun_fd, TUN_IOC_GET_INDEX, &tun_idx);
         struct ifreq ifr;
         sprintf(ifr.ifr_name, "tun%d", tun_idx);
         //ifr.ifr_addr = r->ifr_ifru.ifru_addr;
@@ -1149,7 +1333,15 @@ int impl_sigaction(int signum, const void* act, void* oldact)
 ssize_t impl_read(int fd, void* buf, size_t cnt)
 {
     if(fd == tun_fd)
-        return tuntap_read(fd, (char*)buf, cnt);
+    {
+        /* Keep reporting the tun fd while reads return packets, so that a
+           burst is drained at once (see impl_epoll_wait). */
+        ssize_t ans = tuntap_read(fd, (char*)buf, cnt);
+        tun_may_have_data = ans > 0;
+        if(ans <= 0)
+            tun_wait_arm();
+        return ans;
+    }
     return read(fd, buf, cnt);
 }
 
@@ -1277,3 +1469,29 @@ int impl_getnameinfo(const void* sa, socklen_t salen, char* host, socklen_t host
     return LINUX_EAI_FAIL;
 }
 
+/* poll: hamachid's only call (0x658771) is OpenSSL's entropy gathering:
+   poll(/dev/urandom opened O_NONBLOCK, POLLIN, 10 ms), then read() on
+   POLLIN. The native poll() blocks on the PS4 (see impl_epoll_wait); a
+   device that is read non-blocking may simply be reported ready, so that
+   the read happens and OpenSSL gets its system entropy. */
+#define LINUX_POLLIN 0x001
+#define LINUX_POLLOUT 0x004
+struct linux_pollfd
+{
+    int fd;
+    short events;
+    short revents;
+};
+
+int impl_poll(struct linux_pollfd* fds, unsigned long nfds, int timeout)
+{
+    (void)timeout;
+    int ready = 0;
+    for(unsigned long i = 0; i < nfds; i++)
+    {
+        fds[i].revents = fds[i].events & (LINUX_POLLIN | LINUX_POLLOUT);
+        if(fds[i].revents)
+            ready++;
+    }
+    return ready;
+}

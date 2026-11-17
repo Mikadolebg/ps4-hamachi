@@ -106,11 +106,13 @@ extern char impl_strdup[];
 extern char __ctype_b_loc[];
 extern char __ctype_tolower_loc[];
 extern char impl_getpeername[];
+extern char impl_pipe[];
 extern char impl_pthread_mutex_unlock[];
 extern char impl_pthread_cancel[];
 extern char impl_popen[];
 extern char impl_fgets[];
 extern char impl_getnameinfo[];
+extern char impl_poll[];
 extern char impl___memset_chk[];
 extern char impl___strcat_chk[];
 extern char impl___strncpy_chk[];
@@ -269,8 +271,8 @@ struct symbol_desc symbols[] = {
     {"optind", &zero, 0},
     {"optopt", &zero, 0},
     {"perror", impl_perror, 1},
-    {"pipe", pipe, 1},
-    {"poll", poll, 1},
+    {"pipe", impl_pipe, 1},
+    {"poll", impl_poll, 1},
     {"popen", impl_popen, 1},
     {"pthread_cancel", impl_pthread_cancel, 1},
     /* create/exit: thread accounting around the native calls (thread_diag.c). */

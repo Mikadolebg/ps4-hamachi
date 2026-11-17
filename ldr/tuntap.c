@@ -4,6 +4,8 @@
 #include <netinet/in.h>
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
+#include "tun_wait.h"
 
 #ifdef DEBUG_PRINTS
 #define dbg_printf printf
@@ -143,8 +145,7 @@ ssize_t tuntap_read(int fd, char* buf, size_t cnt)
             dbg_printf("[tuntap] %d < %d\n", cnt, ans + 14);
             goto skip_packet;
         }
-        for(off_t i = ans - 1; i >= 0; i--)
-            buf[i+14] = buf[i];
+        memmove(buf + 14, buf, ans);
         ethernet_header(buf, dst_mac, macaddr, 0x0800);
         return ans + 14;
     }
@@ -205,6 +206,7 @@ ssize_t tuntap_write(int fd, const char* buf, size_t cnt)
             ethernet_header(tuntap_fakepkt, buf+6, macaddr, 0x0806);
             arp_request(tuntap_fakepkt+14, 2, macaddr, buf+6, ipaddr, *(in_addr_t*)(buf + 28));
             tuntap_fakepkt_sz = 42;
+            ldr_wake_epoll();
         }
         return cnt; // eaten
     }
