@@ -130,9 +130,27 @@ static int test_list_parse(void)
     return 0;
 }
 
+static int test_error_string(void)
+{
+    const char ok[] = "Logging in .......... ok\n";
+    void* buf = malloc(sizeof(ok) - 1);
+    memcpy(buf, ok, sizeof(ok) - 1);
+    CHECK(error_string(buf, sizeof(ok) - 1) == 0);           /* buffer freed */
+
+    const char bad[] = "Logging in .......... failed";
+    buf = malloc(sizeof(bad) - 1);
+    memcpy(buf, bad, sizeof(bad) - 1);
+    char* err = error_string(buf, sizeof(bad) - 1);
+    CHECK(err && !strcmp(err, bad));
+    free(err);
+    return 0;
+}
+
 int main(void)
 {
     if(test_list_parse())
+        return 1;
+    if(test_error_string())
         return 1;
     puts("test_utils: OK");
     return 0;

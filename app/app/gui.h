@@ -12,6 +12,8 @@ enum gui_action
     GUI_CREATE = 1,
     GUI_JOIN,
     GUI_LEAVE,          /* selected network */
+    GUI_RESTART_DAEMON,
+    GUI_STOP_DAEMON,
     GUI_REFRESH,        /* fetch the list again (also on a timer) */
     GUI_TOGGLE_ONLINE,  /* selected network: go online, or offline */
 };

@@ -52,8 +52,12 @@ run_cbmc() { # name file cbmc-options...
 only="${1:-all}"
 want() { [ "$only" = all ] || [ "$only" = "$1" ]; }
 
+# list_networks (app/app/utils.c) is covered by app/tests/test_utils.c
+# under ASan instead: CBMC's string models run out of memory on it.
 want resources && prove resources proofs/resources.c -DSTEPS=3 \
     --malloc-may-fail --malloc-fail-null --unwind 5 --unwinding-assertions
+want stop_daemon && prove stop_daemon proofs/stop_daemon.c \
+    -I app/tests/fake_include --unwind 40 --unwinding-assertions
 # Concurrent proofs: every interleaving, retry loops bounded by --unwind
 # (no unwinding assertions: a spin loop is unbounded by nature). A failed
 # CAS attempt leaves the state unchanged, so further retries reach no state

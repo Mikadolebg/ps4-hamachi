@@ -3,16 +3,26 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <orbis/libkernel.h>
 #include <orbis/Sysmodule.h>
+#include <orbis/SystemService.h>
 #include <signal.h>
 #include "gui.h"
 
 int maybe_load_tun(void);
 int init_daemon(void);
+void redirect_console(void);
 int start_daemon(void);
+int jailbreak(void);
+int stop_daemon(void); /* 0 = no daemon left, -1 = process still present */
 void daemon_thread(void);
 int my_popen(void** buf, size_t* sz, int argc, ...);
+void trace_log(const char* fmt, ...);
+void diag_probe(int* tun, int* overlay, int* pid, int* alive);
+static int session_probe_ok(void);
+static int wait_logged_in(void);
 
 int ldr_main(int argc, const char** argv);
 
@@ -31,7 +41,121 @@ char* concat3(const char* s1, const char* s2, const char* s3)
     return buf;
 }
 
+/* start_daemon() result when an older daemon process survived SIGKILL (it is
+   stuck in the kernel): only a console restart removes it. */
+#define DAEMON_STUCK 3
+static const char daemon_stuck_msg[] =
+    "The previous Hamachi daemon is stuck and cannot be stopped.\n\n"
+    "Restart the PS4, then open Hamachi again.";
+
+static const char login_failed_msg[] =
+    "Could not log in.\n\n"
+    "The Hamachi engine kept failing to reach its servers. Check the network, then restart the app.";
+
+/* Daemon start for the restart actions (L1, R1 then X), same sequence as
+   at app startup: load the tun driver, launch the daemon, wait for its
+   session. Returns NULL on success, or the message to show. The GUI must
+   be initialized. */
+static const char* bringup_daemon(void)
+{
+    int d_st = start_daemon();
+    if(d_st == DAEMON_STUCK)
+        return daemon_stuck_msg;
+    if(d_st > 0)
+        return "Could not restart the daemon.\n\nPress OK and relaunch Hamachi from the PS menu.";
+    if(!d_st)
+    {
+        gui_show_status_message("Launching daemon...");
+        sceKernelUsleep(5000000);
+    }
+    if(session_probe_ok() || wait_logged_in())
+        return NULL;
+    return login_failed_msg;
+}
+
+/* L1 restarts the daemon. R1 stops it, then starts it again once X is
+   pressed: the app does not exit by itself, since the system reports an
+   exit() as "an error has occurred". */
+static void restart_daemon(int wait_for_x)
+{
+    gui_show_status_message(wait_for_x ? "Stopping daemon..." : "Restarting daemon...");
+    if(stop_daemon() != 0)
+    {
+        /* The process survived SIGTERM and SIGKILL. Its overlay is still
+           mounted, so nothing may be launched over it. */
+        trace_log("gui: daemon stop failed, process still present");
+        gui_show_error_dialog("The daemon did not stop (it is still running).\n\nPress the PS button and close this app, then try again. Restart the PS4 if it persists.");
+        return;
+    }
+    sceKernelUsleep(500000);
+    if(wait_for_x)
+    {
+        gui_show_error_dialog("Daemon stopped.\n\nPress X to start it again, or press the PS button and close this app.");
+        gui_show_status_message("Restarting daemon...");
+    }
+    const char* err = bringup_daemon();
+    if(err)
+        gui_show_error_dialog(err);
+}
+
 uint32_t get_fw_version(void);
+
+/* Copies the end of daemon.log into dst (at most dstsz - 2 bytes). */
+static void read_log_tail(char* dst, size_t dstsz)
+{
+    dst[0] = 0;
+    int fd = open("/user/home/hamachi/daemon.log", O_RDONLY);
+    if(fd < 0)
+        return;
+    off_t sz = lseek(fd, 0, SEEK_END);
+    if(sz > 0)
+    {
+        size_t want = ((size_t)sz > dstsz - 2) ? dstsz - 2 : (size_t)sz;
+        lseek(fd, sz - (off_t)want, SEEK_SET);
+        ssize_t got = read(fd, dst, want);
+        if(got <= 0)
+        {
+            close(fd);
+            dst[0] = 0;
+            return;
+        }
+        dst[got] = 0;
+        /* Drop a possible partial first line. */
+        char* nl = strchr(dst, '\n');
+        if(nl && nl != dst)
+            memmove(dst, nl + 1, strlen(nl + 1) + 1);
+    }
+    close(fd);
+}
+
+/* Safe mode, enabled by creating /user/home/hamachi/safemode over FTP.
+   Nothing is loaded or started: the screen shows the firmware, the state
+   of /dev/tun, the overlay and the daemon, and the end of daemon.log. Used
+   to diagnose a build that no longer starts. */
+static void run_safe_mode(void)
+{
+    int tun = 0, ovl = 0, dpid = 0, alive = 0;
+    diag_probe(&tun, &ovl, &dpid, &alive);
+    char logtail[1400];
+    read_log_tail(logtail, sizeof(logtail));
+    static char buf[2048 + sizeof(logtail)];
+    int ver = get_fw_version() >> 16;
+    snprintf(buf, sizeof(buf),
+             "Safe mode: nothing is loaded or started.\n\n"
+             "To exit: delete /user/home/hamachi/safemode via FTP.\n\n"
+             "Firmware: %x.%02x\n"
+             "/dev/tun: %s\n"
+             "Overlay: %s\n"
+             "Daemon pid: %d (%s)\n\n"
+             "--- daemon.log (tail) ---\n%s",
+             ver >> 8, ver & 255,
+             tun ? "present" : "absent (kernel payload not loaded)",
+             ovl ? "mounted (left by a daemon that did not stop)" : "down",
+             dpid, dpid ? (alive ? "alive" : "dead (stale pid file)") : "no pid file",
+             logtail[0] ? logtail : "(empty)");
+    gui_init();
+    gui_show_error_screen(buf); //noreturn
+}
 
 void check_is_sw_version_supported(void)
 {
@@ -44,31 +168,107 @@ void check_is_sw_version_supported(void)
     gui_show_error_screen(errormsg);
 }
 
+/* Runs `hamachi login`: "Already logged in" or a final ". ok" means the
+   session is up. If the engine is offline, the same command asks it to
+   log in again. */
+static int session_probe_ok(void)
+{
+    void* buf = 0;
+    size_t sz = 0;
+    my_popen(&buf, &sz, 2, "hamachi", "login");
+    int ok = 0;
+    if(buf && sz)
+    {
+        char* s = (char*)malloc(sz + 1);
+        if(s)
+        {
+            memcpy(s, buf, sz);
+            s[sz] = 0;
+            ok = (strstr(s, "Already logged in") != NULL)
+                 || (sz >= 5 && !strcmp(s + sz - 5, ". ok\n"));
+            if(!ok)
+            {
+                /* First line of the answer, printable characters only. */
+                char brief[64];
+                int i;
+                for(i = 0; i < 62 && s[i] && s[i] != '\n'; i++)
+                    brief[i] = (s[i] >= ' ' && s[i] < 127) ? s[i] : '.';
+                brief[i] = 0;
+                trace_log("gui: probe not ok, login said: '%s'", brief);
+            }
+            free(s);
+        }
+    }
+    free(buf);
+    return ok;
+}
+
+/* Retries session_probe_ok() every 5 s for up to 5 minutes. The engine
+   waits about 90 s between its own reconnection attempts, so a short
+   timeout would fail while it is recovering. */
+static int wait_logged_in(void)
+{
+    for(int t = 0; t < 60; t++)
+    {
+        gui_show_status_message("Logging in...");
+        if(session_probe_ok())
+        {
+            trace_log("gui: session ok after ~%ds", t * 5);
+            return 1;
+        }
+        sceKernelUsleep(5000000);
+    }
+    trace_log("gui: wait_logged_in gave up after ~300s");
+    return 0;
+}
+
 int main(int argc, const char** argv)
 {
     if(argc >= 2 && !strcmp(argv[1], "--daemon"))
     {
-        sceSysmoduleLoadModuleInternal(0x8000001c); //libSceNet.sprx
-        init_daemon();
+        /* Daemon process. Nothing is traced and no signal handler is set
+           before libSceNet is loaded and init_daemon() has escaped the
+           sandbox: before that, the trace file cannot be written. */
+        int net_rc = sceSysmoduleLoadModuleInternal(0x8000001c); //libSceNet.sprx
+        /* A failure here is only traced. Exiting would leave the HOME00179
+           slot held as a crashed app: the next launchApp then fails with
+           0x8094000c and the GUI cannot start the daemon any more. */
+        int jb = init_daemon();
+        trace_log("daemon: eboot entered, libSceNet rc=0x%x", net_rc);
+        trace_log("daemon: init_daemon = %d", jb);
+        maybe_load_tun();
+        trace_log("daemon: maybe_load_tun done");
         daemon_thread();
         return 0;
     }
+    /* GUI process. A `hamachi` command run by my_popen writes to the
+       daemon's socket; if the daemon dies meanwhile, SIGPIPE must not kill
+       the GUI. */
+    signal(SIGPIPE, SIG_IGN);
     sceSysmoduleLoadModule(0x96); //libSceImeDialog.sprx
     gui_preinit();
     check_is_sw_version_supported();
-    maybe_load_tun();
-    int d_st = start_daemon();
-    if(d_st > 0)
-    {
-        gui_init();
-        gui_show_error_screen("Could not start daemon."); //noreturn
-    }
-    if(init_daemon())
+    /* The safemode flag and daemon.log are outside the app sandbox. */
+    if(jailbreak())
     {
         gui_init();
         gui_show_error_screen("Privilege escalation failed."); //noreturn
     }
+    struct stat safe_st;
+    if(!stat("/user/home/hamachi/safemode", &safe_st))
+        run_safe_mode(); //noreturn
+    redirect_console();
+    /* start_daemon() loads the kernel payload and mounts the overlay: the
+       screen says that the app is starting instead of staying black. */
     gui_init();
+    gui_show_status_message("Starting...");
+    int d_st = start_daemon();
+    trace_log("gui: start_daemon = %d", d_st);
+    if(d_st > 0)
+    {
+        trace_log("gui: could not start the daemon");
+        gui_show_error_screen(d_st == DAEMON_STUCK ? daemon_stuck_msg : "Could not start daemon."); //noreturn
+    }
     void* buf = 0;
     size_t sz = 0;
     char* errs;
@@ -77,11 +277,13 @@ int main(int argc, const char** argv)
         gui_show_status_message("Launching daemon...");
         sceKernelUsleep(5000000);
     }
-    gui_show_status_message("Logging in...");
-    my_popen(&buf, &sz, 2, "hamachi", "login");
-    if((errs = error_string(buf, sz)) && strcmp(errs, "Already logged in.\n"))
-        gui_show_error_screen(errs); //noreturn
-    sceKernelUsleep(1000000);
+    /* A daemon still running from an earlier launch usually has its
+       session up already: the network list then shows at once. */
+    if(!session_probe_ok())
+    {
+        if(!wait_logged_in())
+            gui_show_error_screen(login_failed_msg); //noreturn
+    }
     buf = 0;
     sz = 0;
     int action, netid = 0;
@@ -150,6 +352,10 @@ int main(int argc, const char** argv)
                 sceKernelUsleep(1000000);
             }
         }
+        else if(action == GUI_STOP_DAEMON) // R1: stop the daemon, start it again on X
+            restart_daemon(1);
+        else if(action == GUI_RESTART_DAEMON) // L1
+            restart_daemon(0);
         else if(action == GUI_TOGGLE_ONLINE && net)
         {
             /* Disconnecting keeps the membership: the network stays in the

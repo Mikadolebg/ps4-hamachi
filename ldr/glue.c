@@ -141,6 +141,13 @@ int impl_getopt(int argc, char** argv, const char* optstring)
 }
 
 extern int is_in_popen;
+/* /dev/tun descriptor held by the daemon process (app/app/daemon.c; -1 in
+   the GUI process). The engine's open("/dev/net/tun") returns a dup() of
+   it: the dup shares the same kernel opaque, so the interface and its
+   configuration survive engine restarts, and an engine exit only closes
+   the dup. The driver tears the interface down when the daemon process
+   itself dies. */
+extern int g_tun_hold_fd;
 void popen_write(const void*, size_t);
 
 static int popen_printf(const char* fmt, va_list vl)
@@ -378,7 +385,12 @@ int impl_open64(const char* path, int flags, mode_t mode)
     if(!strcmp(path, "/dev/urandom"))
         fd = open(path, flags2, mode);
     else if(!strcmp(path, "/dev/net/tun"))
-        fd = open("/dev/tun", flags2, mode);
+    {
+        if(g_tun_hold_fd >= 0)
+            fd = dup(g_tun_hold_fd);
+        else
+            fd = open("/dev/tun", flags2, mode);
+    }
     else
     {
         char* pp = build_fake_path(path);
@@ -1008,6 +1020,10 @@ int impl_ioctl(int fd, int cmd, void* data)
         tun_nonblocking = ioctl(fd, TUN_IOC_GET_CAPS, &caps) == 0
                           && (caps & TUN_CAP_NONBLOCKING_READ);
         tun_may_have_data = 1;
+        /* The waiter needs a descriptor that lives as long as the process:
+           the daemon's own, of which this one is a dup(). */
+        if(tun_nonblocking && g_tun_hold_fd >= 0)
+            tun_wait_start(g_tun_hold_fd);
         dbg_printf("TUNSETIFF!\n");
         if(r->ifr_ifru.ifru_flags != (LINUX_IFF_TAP | LINUX_IFF_NO_PI))
         {

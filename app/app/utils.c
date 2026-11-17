@@ -14,9 +14,15 @@ char* error_string(void* data, size_t sz)
         free(data);
         return 0;
     }
-    data = realloc(data, sz + 1);
-    ((char*)data)[sz] = 0;
-    return (char*)data;
+    char* text = realloc(data, sz + 1);
+    if(!text)
+    {
+        /* Keep reporting an error, but never write through NULL. */
+        free(data);
+        return strdup("out of memory");
+    }
+    text[sz] = 0;
+    return text;
 }
 
 int errcmp(const char* err, const char* needle)

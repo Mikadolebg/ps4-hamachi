@@ -336,6 +336,8 @@ static void drawNetworkListToolbox(Toolbox mode)
     };
     const Hint app[] = {
         {.kind = HINT_STICK, .label = "Zoom"},
+        {.kind = HINT_CAP, .key = "L1", .label = "Restart daemon"},
+        {.kind = HINT_CAP, .key = "R1", .label = "Stop daemon"},
         {.kind = HINT_ROUND, .key = "R3", .label = "Logs to USB"},
     };
     const int napp = sizeof(app) / sizeof(app[0]);
@@ -964,6 +966,10 @@ static int listCommonKey(unsigned int keys)
         return GUI_CREATE;
     if((keys & ORBIS_PAD_BUTTON_SQUARE))
         return GUI_JOIN;
+    if((keys & ORBIS_PAD_BUTTON_L1))
+        return GUI_RESTART_DAEMON;
+    if((keys & ORBIS_PAD_BUTTON_R1))
+        return GUI_STOP_DAEMON;
     if((keys & ORBIS_PAD_BUTTON_R3))
         doDumpLogs();
     if((keys & (PAD_RSTICK_UP | PAD_RSTICK_DOWN)))
