@@ -26,7 +26,7 @@ void gui_show_notification(const char*);
 void gui_show_status_message(const char*);
 void gui_show_network_list(const struct hm_list*, int* cur_net, int* action);
 int gui_show_question(const char*);
-void gui_login(const char*, char**, char**);
+void gui_login(const char*, char**, char**, int* remember);
 
 #ifdef __cplusplus
 }

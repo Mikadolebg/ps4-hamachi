@@ -726,16 +726,38 @@ static void drawLoginFormText(const char* title)
     Color white = {255, 255, 255};
     Color black = {0, 0, 0};
     drawSkeleton();
-    scene->DrawText((char*)title, face, 10, 90, white, black);
-    scene->DrawText((char*)"Network name:", face, 20, 140, white, black);
-    scene->DrawText((char*)"Password:", face, 20, 240, white, black);
+    scene->DrawText((char*)title, face, SAFE_X, TITLE_H + Z(64), white, black);
+    scene->DrawText((char*)"Network name:", face, SAFE_X, TITLE_H + Z(144), white, black);
+    scene->DrawText((char*)"Password:", face, SAFE_X, TITLE_H + Z(304), white, black);
 }
 
-static void drawLoginForm(int* ys, int* margins, char** ptrs, int idx)
+/* Login form fields, top to bottom. */
+enum { FIELD_NAME, FIELD_PASSWORD, FIELD_REMEMBER, FIELD_SUBMIT, FIELD_COUNT };
+
+static void drawCheckbox(int y, bool focused, bool checked, const char* label)
 {
-    drawLoginFormText(ptrs[2]);
-    for(int i = 0; i < 3; i++)
+    Color bg = drawItemBox(SAFE_X, y, 1920 - 2 * SAFE_X, ROW_H - Z(4), focused, kWhite);
+    int bx = SAFE_X + Z(16), by = y + Z(12), s = Z(36), m = Z(9);
+    scene->DrawRectangle(bx, by, s, s, kBlack);
+    scene->DrawRectangle(bx + 3, by + 3, s - 6, s - 6, kWhite);
+    if(checked)
+        scene->DrawRectangle(bx + m, by + m, s - 2 * m, s - 2 * m, kFocus);
+    scene->DrawText((char*)label, face, SAFE_X + Z(68), y + ROW_BASE, bg, kBlack);
+}
+
+static void drawLoginForm(const int* ys, const int* margins, char** ptrs, int idx, bool remember)
+{
+    drawLoginFormText(ptrs[FIELD_SUBMIT]);
+    for(int i = 0; i < FIELD_COUNT; i++)
+    {
+        if(i == FIELD_REMEMBER)
+        {
+            drawCheckbox(ys[i], i == idx, remember,
+                         "Remember password (stored in plain text, can be shown again)");
+            continue;
+        }
         drawField(ys[i], margins[i], i == idx, ptrs[i]);
+    }
 }
 
 static void drawError(const char* message, bool ild = false)
@@ -905,11 +927,34 @@ extern "C" void gui_show_status_message(const char* message)
     flip();
 }
 
+extern "C" char* netpass_get(const char* net);
+
+/* The password saved for the network, if any. */
+static void showSavedPassword(const struct hm_network* net)
+{
+    char* pass = netpass_get(net->id);
+    size_t len = strlen(net->name) + (pass ? strlen(pass) : 0) + 256;
+    char* msg = (char*)malloc(len);
+    if(msg)
+    {
+        if(pass)
+            snprintf(msg, len, "Network: %s\n\nPassword: %s", net->name, pass);
+        else
+            snprintf(msg, len, "No password saved for %s.\n\n"
+                               "Passwords are remembered when a network is created\n"
+                               "or joined from this app.", net->name);
+        gui_show_notification(msg);
+        free(msg);
+    }
+    free(pass);
+}
+
 /* Options of the selected network, over the dimmed list. Up/Down choose,
    Cross validates, Circle (or OPTIONS) goes back. Returns the chosen
    action, or 0 when the menu is closed. */
 static int networkMenu(const struct hm_list* list, const Row* rows, int nrows, int cur, int peer)
 {
+    enum { SHOW_PASSWORD = -1 };
     const struct hm_network* net = &list->nets[cur];
     const struct
     {
@@ -917,6 +962,7 @@ static int networkMenu(const struct hm_list* list, const Row* rows, int nrows, i
         int action;
     } items[] = {
         {net->online ? "Disconnect" : "Connect", GUI_TOGGLE_ONLINE},
+        {"Show password", SHOW_PASSWORD},
         {"Leave network", GUI_LEAVE},
     };
     const int nitems = sizeof(items) / sizeof(items[0]);
@@ -956,6 +1002,12 @@ static int networkMenu(const struct hm_list* list, const Row* rows, int nrows, i
         }
         else if((keys & ORBIS_PAD_BUTTON_CROSS))
         {
+            /* Showing the password comes back to this menu. */
+            if(items[sel].action == SHOW_PASSWORD)
+            {
+                showSavedPassword(net);
+                continue;
+            }
             return items[sel].action;
         }
         else if((keys & (ORBIS_PAD_BUTTON_CIRCLE | ORBIS_PAD_BUTTON_OPTIONS)))
@@ -1202,16 +1254,21 @@ extern "C" int gui_show_question(const char* msg)
     }
 }
 
-extern "C" void gui_login(const char* form_name, char** login, char** password)
+/* Create / join form. *remember tells whether the user ticked "Remember
+   password". Cross on a text field opens the keyboard and, once the text
+   is validated, moves to the next field; it stops on the checkbox, where
+   Cross toggles it, and the submit button sends the form. */
+extern "C" void gui_login(const char* form_name, char** login, char** password, int* remember)
 {
-    char* ptrs[3] = {(char*)malloc(1), (char*)malloc(1), (char*)form_name};
-    ptrs[0][0] = ptrs[1][0] = 0;
-    int ys[3] = {150, 250, 300};
-    int margins[3] = {20, 20, 720};
-    int idx = 0;
+    char* ptrs[FIELD_COUNT] = {(char*)malloc(1), (char*)malloc(1), 0, (char*)form_name};
+    ptrs[FIELD_NAME][0] = ptrs[FIELD_PASSWORD][0] = 0;
+    const int ys[FIELD_COUNT] = {TITLE_H + Z(168), TITLE_H + Z(328), TITLE_H + Z(424), TITLE_H + Z(520)};
+    const int margins[FIELD_COUNT] = {SAFE_X, SAFE_X, SAFE_X, 660};
+    int idx = FIELD_NAME;
+    bool checked = false;
     for(;;)
     {
-        drawLoginForm(ys, margins, ptrs, idx);
+        drawLoginForm(ys, margins, ptrs, idx, checked);
         flip();
         unsigned int pad = pollPad();
         if((pad & ORBIS_PAD_BUTTON_UP))
@@ -1221,26 +1278,35 @@ extern "C" void gui_login(const char* form_name, char** login, char** password)
         }
         else if((pad & ORBIS_PAD_BUTTON_DOWN))
         {
-            if(idx < 2)
+            if(idx < FIELD_COUNT - 1)
                 idx++;
         }
         else if((pad & ORBIS_PAD_BUTTON_CIRCLE))
         {
-            free(ptrs[0]);
-            free(ptrs[1]);
+            free(ptrs[FIELD_NAME]);
+            free(ptrs[FIELD_PASSWORD]);
             *login = *password = 0;
+            *remember = 0;
             return;
         }
         else if((pad & ORBIS_PAD_BUTTON_CROSS))
         {
-            for(;;)
+            if(idx == FIELD_SUBMIT)
             {
-                if(idx == 2)
-                {
-                    *login = ptrs[0];
-                    *password = ptrs[1];
-                    return;
-                }
+                *login = ptrs[FIELD_NAME];
+                *password = ptrs[FIELD_PASSWORD];
+                *remember = checked;
+                return;
+            }
+            if(idx == FIELD_REMEMBER)
+            {
+                checked = !checked;
+                continue;
+            }
+            /* Text fields: keyboard, then on to the next field until the
+               checkbox is reached. */
+            while(idx == FIELD_NAME || idx == FIELD_PASSWORD)
+            {
                 ptrs[idx] = (char*)realloc(ptrs[idx], 4096);
                 convertFromAscii(ptrs[idx], 4096);
                 OrbisImeDialogSetting ime_params = {
@@ -1261,9 +1327,9 @@ extern "C" void gui_login(const char* form_name, char** login, char** password)
                 if(res.endstatus != ORBIS_DIALOG_OK)
                     break;
                 idx++;
-                drawLoginForm(ys, margins, ptrs, idx);
+                drawLoginForm(ys, margins, ptrs, idx, checked);
                 flip();
-            } 
+            }
         }
     }
 }

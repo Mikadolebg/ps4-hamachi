@@ -56,6 +56,19 @@ static void save_netid(int v)
     close(fd);
 }
 
+void netpass_set(const char* net, const char* pass);
+void netpass_remove(const char* net);
+
+/* "Remember password" ticked: save it; not ticked: forget any password
+   saved earlier for this network. */
+static void store_password_choice(const char* net, const char* pass, int remember)
+{
+    if(remember)
+        netpass_set(net, pass);
+    else
+        netpass_remove(net);
+}
+
 char* concat3(const char* s1, const char* s2, const char* s3)
 {
     size_t sz1 = strlen(s1);
@@ -338,18 +351,21 @@ int main(int argc, const char** argv)
         {
             char* login;
             char* password;
-            gui_login("Create network", &login, &password);
+            int remember;
+            gui_login("Create network", &login, &password, &remember);
             if(login && password)
             {
                 char* msg = concat3("Creating ", login, "...");
                 gui_show_status_message(msg);
                 free(msg);
                 my_popen(&buf, &sz, 4, "hamachi", "create", login, password);
-                free(login);
-                free(password);
                 errs = error_string(buf, sz);
                 buf = 0;
                 sz = 0;
+                if(!errs)
+                    store_password_choice(login, password, remember);
+                free(login);
+                free(password);
                 if(errs)
                 {
                     gui_show_error_dialog(errs);
@@ -363,18 +379,21 @@ int main(int argc, const char** argv)
         {
             char* login;
             char* password;
-            gui_login("Join network", &login, &password);
+            int remember;
+            gui_login("Join network", &login, &password, &remember);
             if(login && password)
             {
                 char* msg = concat3("Joining ", login, "...");
                 gui_show_status_message(msg);
                 free(msg);
                 my_popen(&buf, &sz, 4, "hamachi", "join", login, password);
-                free(login);
-                free(password);
                 errs = error_string(buf, sz);
                 buf = 0;
                 sz = 0;
+                if(!errs)
+                    store_password_choice(login, password, remember);
+                free(login);
+                free(password);
                 if(errs)
                 {
                     gui_show_error_dialog(errs);
@@ -444,6 +463,7 @@ int main(int argc, const char** argv)
                 free(errs);
                 goto action_fail;
             }
+            netpass_remove(net->id);
             sceKernelUsleep(1000000);
         }
     action_fail:
