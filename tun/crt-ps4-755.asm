@@ -41,6 +41,7 @@ KERNEL_JUMP m_freem, 0xb28b0
 KERNEL_JUMP m_length, 0xb5670
 KERNEL_JUMP netisr_queue, 0x4777d0
 KERNEL_JUMP m_devget, 0xb4ec0
+KERNEL_JUMP m_uiotombuf, 0xb5c30
 KERNEL_JUMP malloc, 0x1d6680
 KERNEL_JUMP socreate, 0x3b950
 KERNEL_JUMP sosend, 0x3d6a0

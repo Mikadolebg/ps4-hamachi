@@ -388,6 +388,37 @@ int tun_read(struct cdev* cdev, struct uio* uio, int ioflag)
     return ans;
 }
 
+#ifdef PS4
+/* m_uiotombuf builds the mbuf chain straight from the caller's uio: one copy
+   instead of malloc + uiomove + m_devget. The copy happens before o->lock is
+   taken, because reading user memory can fault and sleep. The generic
+   FreeBSD build (crt.asm) keeps the m_devget path below.
+   Sony's m_uiotombuf takes a sixth argument, the socket the data is for or
+   NULL, and passes it to m_getm2, which reads its type and protocol when
+   it is not NULL (1.05 to 14.00). A device write has no socket. The
+   declaration has a name of its own, bound to the crt's m_uiotombuf:
+   sys/mbuf.h declares FreeBSD's five arguments under that name. */
+struct mbuf* sony_m_uiotombuf(struct uio* uio, int how, int len, int align, int flags, struct socket* so)
+    __asm__("m_uiotombuf");
+
+int tun_write(struct cdev* cdev, struct uio* uio, int ioflag)
+{
+    struct opaque* o = NULL;
+    devfs_get_cdevpriv((void**)&o);
+    size_t sz = uio->uio_resid;
+    if(sz >= 65536 /* max allowed ip packet size */)
+        return (ENOMEM);
+    struct mbuf* m = sony_m_uiotombuf(uio, M_NOWAIT, sz, 0, M_PKTHDR, NULL);
+    if(!m)
+        return (ENOMEM);
+    mtx_lock(&o->lock);
+    m->m_pkthdr.rcvif = o->iface;
+    bpf_mtap2(o->iface->if_bpf, &family, 4, m);
+    netisr_queue(NETISR_IP, m);
+    mtx_unlock(&o->lock);
+    return (0);
+}
+#else
 int tun_write(struct cdev* cdev, struct uio* uio, int ioflag)
 {
     struct opaque* o = NULL;
@@ -418,6 +449,7 @@ int tun_write(struct cdev* cdev, struct uio* uio, int ioflag)
     mtx_unlock(&o->lock);
     return (0);
 }
+#endif
 
 int tun_ioctl(struct cdev* dev, u_long cmd, caddr_t data, int fflag, struct thread* td)
 {
