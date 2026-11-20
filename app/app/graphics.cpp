@@ -16,6 +16,7 @@ Scene2D::Scene2D(int w, int h, int pixelDepth)
 	this->depth = pixelDepth;
 	
 	this->frameBufferSize = this->width * this->height * this->depth;
+	this->tintPercent = 0;
 }
 
 bool Scene2D::InitFreeType(void)
@@ -236,11 +237,24 @@ void Scene2D::FrameBufferFill(Color color)
 	DrawRectangle(0, 0, this->width, this->height, color);
 }
 
+static Color tinted(Color c, Color toward, int percent)
+{
+	Color out = {
+		(uint8_t)(c.r + (toward.r - c.r) * percent / 100),
+		(uint8_t)(c.g + (toward.g - c.g) * percent / 100),
+		(uint8_t)(c.b + (toward.b - c.b) * percent / 100),
+	};
+	return out;
+}
+
 void Scene2D::DrawPixel(int x, int y, Color color)
 {
 	// Get pixel location based on pitch
 	int pixel = (y * this->width) + x;
 	
+	if(this->tintPercent)
+		color = tinted(color, this->tintColor, this->tintPercent);
+
 	// Encode to 24-bit color
 	uint32_t encodedColor = 0x80000000 + (color.r << 16) + (color.g << 8) + color.b;
 	
@@ -262,127 +276,148 @@ void Scene2D::DrawRectangle(int x, int y, int w, int h, Color color)
 	}
 }
 
+void Scene2D::SetTint(Color toward, int percent)
+{
+	/* Dims what is drawn next (the background of a dialog) without reading
+	   the frame buffer back: video memory is very slow to read. */
+	this->tintColor = toward;
+	this->tintPercent = percent;
+}
+
 #ifdef GRAPHICS_USES_FONT
+/* Rendered glyphs of the face and size last used: FreeType renders each
+   character once, not at every draw (a screen of text is redrawn at each
+   key press). */
+struct CachedGlyph
+{
+	bool ready;
+	int left, top, width, rows, advance;
+	uint8_t* bitmap;
+};
+
+static FT_Face cacheFace;
+static FT_UShort cachePpem;
+static CachedGlyph glyphCache[256];
+
+static const CachedGlyph* getGlyph(FT_Face face, char c)
+{
+	if(face != cacheFace || face->size->metrics.y_ppem != cachePpem)
+	{
+		for(int i = 0; i < 256; i++)
+			free(glyphCache[i].bitmap);
+		memset(glyphCache, 0, sizeof(glyphCache));
+		cacheFace = face;
+		cachePpem = face->size->metrics.y_ppem;
+	}
+	CachedGlyph* g = &glyphCache[(unsigned char)c];
+	if(g->ready)
+		return g;
+
+	// Get the glyph for the ASCII code, then load and render it in 8-bit color
+	FT_GlyphSlot slot = face->glyph;
+	FT_UInt glyph_index = FT_Get_Char_Index(face, c);
+	if(FT_Load_Glyph(face, glyph_index, FT_LOAD_DEFAULT) || FT_Render_Glyph(slot, ft_render_mode_normal))
+		return NULL;
+
+	size_t size = (size_t)slot->bitmap.width * slot->bitmap.rows;
+	g->bitmap = (uint8_t*)malloc(size ? size : 1);
+	if(!g->bitmap)
+		return NULL;
+	memcpy(g->bitmap, slot->bitmap.buffer, size);
+	g->left = slot->bitmap_left;
+	g->top = slot->bitmap_top;
+	g->width = slot->bitmap.width;
+	g->rows = slot->bitmap.rows;
+	g->advance = slot->advance.x >> 6;
+	g->ready = true;
+	return g;
+}
+
 void Scene2D::DrawText(char *txt, FT_Face face, int startX, int startY, Color bgColor, Color fgColor)
 {
-	int rc;
 	int xOffset = 0;
 	int yOffset = 0;
-	
-	// Get the glyph slot for bitmap and font metrics
-	FT_GlyphSlot slot = face->glyph;
+	size_t len = strlen(txt);
 	
 	// Iterate each character of the text to write to the screen
-	for(int n = 0; n < strlen(txt); n++)
+	for(size_t n = 0; n < len; n++)
 	{
-		FT_UInt glyph_index;
+		// A newline moves down by the line height of the face
+		if (txt[n] == '\n')
+		{
+			xOffset = 0;
+			yOffset += face->size->metrics.height >> 6;
+			continue;
+		}
 
-        // Get the glyph for the ASCII code
-        glyph_index = FT_Get_Char_Index(face, txt[n]);
+		const CachedGlyph* g = getGlyph(face, txt[n]);
+		if(!g)
+			continue;
 
-        // Load and render in 8-bit color
-        rc = FT_Load_Glyph(face, glyph_index, FT_LOAD_DEFAULT);
+		// Write the bitmap to the frame buffer
+		for (int yPos = 0; yPos < g->rows; yPos++)
+		{
+			for (int xPos = 0; xPos < g->width; xPos++)
+			{
+				uint8_t pixel = g->bitmap[(yPos * g->width) + xPos];
 
-        if (rc)
-            continue;
+				// Get new pixel coordinates to account for the character position and baseline, as well as newlines
+				int x = startX + xPos + xOffset + g->left;
+				int y = startY + yPos + yOffset - g->top;
 
-        rc = FT_Render_Glyph(slot, ft_render_mode_normal);
-
-        if (rc)
-            continue;
-
-        // If we get a newline, increment the y offset, reset the x offset, and skip to the next character
-        if (txt[n] == '\n')
-        {
-            xOffset = 0;
-            yOffset += slot->bitmap.width * 2;
-
-            continue;
-        }
-
-        // Parse and write the bitmap to the frame buffer
-        for (int yPos = 0; yPos < slot->bitmap.rows; yPos++)
-        {
-            for (int xPos = 0; xPos < slot->bitmap.width; xPos++)
-            {
-                // Decode the 8-bit bitmap
-                uint8_t pixel = slot->bitmap.buffer[(yPos * slot->bitmap.width) + xPos];
-
-                // Get new pixel coordinates to account for the character position and baseline, as well as newlines
-                int x = startX + xPos + xOffset + slot->bitmap_left;
-                int y = startY + yPos + yOffset - slot->bitmap_top;
-
-                // Linearly interpolate between the foreground and background for smoother rendering
+				// Linearly interpolate between the foreground and background for smoother rendering
 				uint8_t r = (pixel * fgColor.r + (255 - pixel) * bgColor.r) / 255;
-				uint8_t g = (pixel * fgColor.g + (255 - pixel) * bgColor.g) / 255;
+				uint8_t gr = (pixel * fgColor.g + (255 - pixel) * bgColor.g) / 255;
 				uint8_t b = (pixel * fgColor.b + (255 - pixel) * bgColor.b) / 255;
 
-                // Create new color struct with lerp'd values
-                Color finalColor = { r, g, b };
+				// Create new color struct with lerp'd values
+				Color finalColor = { r, gr, b };
 
-                // We need to do bounds checking before commiting the pixel write due to our transformations, or we
-                // could write out-of-bounds of the frame buffer
-                if (x < 0 || y < 0 || x >= this->width || y >= this->height)
-                    continue;
+				// We need to do bounds checking before commiting the pixel write due to our transformations, or we
+				// could write out-of-bounds of the frame buffer
+				if (x < 0 || y < 0 || x >= this->width || y >= this->height)
+					continue;
 
-                // If the pixel in the bitmap isn't blank, we'll draw it
-                if(pixel != 0x00)
-                    this->DrawPixel(x, y, finalColor);
-            }
-        }
+				// If the pixel in the bitmap isn't blank, we'll draw it
+				if(pixel != 0x00)
+					this->DrawPixel(x, y, finalColor);
+			}
+		}
 
-        // Increment x offset for the next character
-        xOffset += slot->advance.x >> 6;
-    }
+		// Increment x offset for the next character
+		xOffset += g->advance;
+	}
 }
 
 void Scene2D::GetTextDimensions(char *txt, FT_Face face, int& width, int& height)
 {
-	int rc;
 	width = 0;
 	height = 0;
 	int xOffset = 0;
 	int yOffset = 0;
+	size_t len = strlen(txt);
 	
-	// Get the glyph slot for bitmap and font metrics
-	FT_GlyphSlot slot = face->glyph;
-	
-	// Iterate each character of the text to write to the screen
-	for(int n = 0; n < strlen(txt); n++)
+	for(size_t n = 0; n < len; n++)
 	{
-		FT_UInt glyph_index;
+		// A newline moves down by the line height of the face
+		if (txt[n] == '\n')
+		{
+			xOffset = 0;
+			yOffset += face->size->metrics.height >> 6;
+			continue;
+		}
 
-        // Get the glyph for the ASCII code
-        glyph_index = FT_Get_Char_Index(face, txt[n]);
+		const CachedGlyph* g = getGlyph(face, txt[n]);
+		if(!g)
+			continue;
 
-        // Load and render in 8-bit color
-        rc = FT_Load_Glyph(face, glyph_index, FT_LOAD_DEFAULT);
+		// Increment x offset for the next character
+		xOffset += g->advance;
 
-        if (rc)
-            continue;
-
-        rc = FT_Render_Glyph(slot, ft_render_mode_normal);
-
-        if (rc)
-            continue;
-
-        // If we get a newline, increment the y offset, reset the x offset, and skip to the next character
-        if (txt[n] == '\n')
-        {
-            xOffset = 0;
-            yOffset += slot->bitmap.width * 2;
-
-            continue;
-        }
-
-        // Increment x offset for the next character
-        xOffset += slot->advance.x >> 6;
-
-        if(xOffset >= width)
-            width = xOffset;
-        if(yOffset + slot->bitmap.width >= height)
-            height = yOffset + slot->bitmap.width * 2;
-    }
+		if(xOffset >= width)
+			width = xOffset;
+		height = yOffset + (face->size->metrics.height >> 6);
+	}
 }
 #endif
 

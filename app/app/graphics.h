@@ -46,6 +46,10 @@ class Scene2D
 	
 	int activeFrameBufferIdx;
 
+	/* SetTint: drawing moves every colour tintPercent% of the way to tintColor. */
+	Color tintColor;
+	int tintPercent;
+
 	bool initFlipQueue();
 	bool allocateFrameBuffers(int num);
 	char *allocateDisplayMem(size_t size);
@@ -69,6 +73,7 @@ public:
 	
 	void DrawPixel(int x, int y, Color color);
 	void DrawRectangle(int x, int y, int w, int h, Color color);
+	void SetTint(Color toward, int percent);
 	
 #ifdef GRAPHICS_USES_FONT
 	bool InitFont(FT_Face *face, const char *fontPath, int fontSize);
