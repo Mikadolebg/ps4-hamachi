@@ -17,7 +17,6 @@ int my_popen(void** buf, size_t* sz, int argc, ...);
 int ldr_main(int argc, const char** argv);
 
 char* error_string(void*, size_t);
-char** list_networks(int*);
 int errcmp(const char*, const char*);
 
 char* concat3(const char* s1, const char* s2, const char* s3)
@@ -86,12 +85,22 @@ int main(int argc, const char** argv)
     buf = 0;
     sz = 0;
     int action, netid = 0;
+    /* Shown when the list cannot be allocated. */
+    static const struct hm_list no_networks;
     for(;;)
     {
-        int nnets;
-        char** netlist = list_networks(&nnets);
-        gui_show_network_list((const char**)netlist, nnets, &netid, &action);
-        if(action == 1) // create
+        /* Fetched again after every action, and on a timer while the
+           list is shown (GUI_REFRESH, see gui.cpp): right after a daemon
+           start it can stay empty until the engine has synchronised its
+           networks, and the member states change. */
+        struct hm_list* list = hm_list_fetch();
+        const struct hm_list* shown = list ? list : &no_networks;
+        if(netid >= shown->count)
+            netid = (shown->count > 0 ? shown->count - 1 : 0);
+        gui_show_network_list(shown, &netid, &action);
+        /* The actions on a network are only offered when there is one. */
+        const struct hm_network* net = shown->count ? &shown->nets[netid] : NULL;
+        if(action == GUI_CREATE)
         {
             char* login;
             char* password;
@@ -116,7 +125,7 @@ int main(int argc, const char** argv)
                 sceKernelUsleep(1000000);
             }
         }
-        else if(action == 2) // join
+        else if(action == GUI_JOIN)
         {
             char* login;
             char* password;
@@ -141,33 +150,52 @@ int main(int argc, const char** argv)
                 sceKernelUsleep(1000000);
             }
         }
-        else if(action == 3) // delete
+        else if(action == GUI_TOGGLE_ONLINE && net)
+        {
+            /* Disconnecting keeps the membership: the network stays in the
+               list and can be connected again. */
+            char* msg = concat3(net->online ? "Disconnecting from " : "Connecting to ", net->name, "...");
+            gui_show_status_message(msg);
+            free(msg);
+            my_popen(&buf, &sz, 3, "hamachi", net->online ? "go-offline" : "go-online", net->id);
+            errs = error_string(buf, sz);
+            buf = 0;
+            sz = 0;
+            if(errs)
+            {
+                gui_show_error_dialog(errs);
+                free(errs);
+                goto action_fail;
+            }
+            sceKernelUsleep(1000000);
+        }
+        else if(action == GUI_LEAVE && net)
         {
             char* msg;
-            msg = concat3("Do you want to leave ", netlist[netid], "?");
+            msg = concat3("Do you want to leave ", net->name, "?");
             int ans = gui_show_question(msg);
             free(msg);
             if(!ans)
                 goto action_fail;
-            msg = concat3("Leaving ", netlist[netid], "...");
+            msg = concat3("Leaving ", net->name, "...");
             gui_show_status_message(msg);
             free(msg);
-            my_popen(&buf, &sz, 3, "hamachi", "leave", netlist[netid]);
+            my_popen(&buf, &sz, 3, "hamachi", "leave", net->id);
             errs = error_string(buf, sz);
             buf = 0;
             sz = 0;
             if(errs && !errcmp(errs, ". failed, denied\n"))
             {
                 free(errs);
-                msg = concat3("You are the owner of ", netlist[netid], ". Delete network?");
+                msg = concat3("You are the owner of ", net->name, ". Delete network?");
                 int ans = gui_show_question(msg);
                 free(msg);
                 if(!ans)
                     goto action_fail;
-                msg = concat3("Deleting ", netlist[netid], "...");
+                msg = concat3("Deleting ", net->name, "...");
                 gui_show_status_message(msg);
                 free(msg);
-                my_popen(&buf, &sz, 3, "hamachi", "delete", netlist[netid]);
+                my_popen(&buf, &sz, 3, "hamachi", "delete", net->id);
                 errs = error_string(buf, sz);
                 buf = 0;
                 sz = 0;
@@ -181,6 +209,6 @@ int main(int argc, const char** argv)
             sceKernelUsleep(1000000);
         }
     action_fail:
-        free(netlist);
+        hm_list_free(list);
     }
 }
