@@ -213,3 +213,51 @@ int hm_online_peers(const struct hm_network* net)
             n++;
     return n;
 }
+
+/* Value of the status line "<label> <value>", NULL when l is another line. */
+static const char* status_value(const char* l, size_t n, const char* label, size_t* vn)
+{
+    size_t ln = strlen(label);
+    if(n < ln || memcmp(l, label, ln))
+        return 0;
+    *vn = n - ln;
+    return l + ln;
+}
+
+/* Lines of hamachid's status: "  client id  : %s", "  address    : "
+   followed by the IPv4 and IPv6 addresses, "  nickname   : %s". */
+static void parse_identity_line(const char* l, size_t n, void* ctx)
+{
+    struct hm_identity* me = ctx;
+    const char* v;
+    size_t vn;
+    if((v = status_value(l, n, "  nickname   :", &vn)))
+        copy_trimmed(me->nick, sizeof(me->nick), v, vn);
+    else if((v = status_value(l, n, "  client id  :", &vn)))
+        copy_trimmed(me->id, sizeof(me->id), v, vn);
+    else if((v = status_value(l, n, "  address    :", &vn)))
+    {
+        while(vn && *v == ' ')
+        {
+            v++;
+            vn--;
+        }
+        const char* end = memchr(v, ' ', vn);
+        copy_trimmed(me->address, sizeof(me->address), v, end ? (size_t)(end - v) : vn);
+    }
+}
+
+void hm_identity_parse(const char* text, size_t size, struct hm_identity* me)
+{
+    memset(me, 0, sizeof(*me));
+    for_each_line(text, size, parse_identity_line, me);
+}
+
+void hm_identity_fetch(struct hm_identity* me)
+{
+    void* raw = 0;
+    size_t sz = 0;
+    my_popen(&raw, &sz, 1, "hamachi");
+    hm_identity_parse(raw ? (const char*)raw : "", raw ? sz : 0, me);
+    free(raw);
+}
