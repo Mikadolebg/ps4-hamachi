@@ -48,6 +48,21 @@ void hm_list_free(struct hm_list* list);
 /* Members online in the network (connected, connecting or in error). */
 int hm_online_peers(const struct hm_network* net);
 
+/* This console, as `hamachi` without a command shows it. Empty strings
+   until the engine has logged in. */
+struct hm_identity
+{
+    char nick[64];
+    char id[16];      /* client id, xxx-xxx-xxx */
+    char address[24]; /* VPN IPv4 address */
+};
+
+/* Parses the status that `hamachi` prints (size bytes, not NUL-terminated).
+   Fields it does not find are left empty. */
+void hm_identity_parse(const char* text, size_t size, struct hm_identity* me);
+/* Runs `hamachi` and parses its status. */
+void hm_identity_fetch(struct hm_identity* me);
+
 #ifdef __cplusplus
 }
 #endif

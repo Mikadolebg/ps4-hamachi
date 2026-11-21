@@ -337,6 +337,7 @@ static void drawNetworkListToolbox(Toolbox mode)
          {.kind = HINT_RIGHT, .label = "Next network"}, menu, create, join},
     };
     const Hint app[] = {
+        {.kind = HINT_CAP, .key = "R2", .label = "Change nickname"},
         {.kind = HINT_STICK, .label = "Zoom"},
         {.kind = HINT_CAP, .key = "L1", .label = "Restart daemon"},
         {.kind = HINT_CAP, .key = "R1", .label = "Stop daemon"},
@@ -596,11 +597,38 @@ static void followSelection(const Row* rows, int nrows, int cur, int peer)
         scrollTop = nrows - LIST_ROWS > 0 ? nrows - LIST_ROWS : 0;
 }
 
+static struct hm_identity identity;
+
+extern "C" void gui_set_identity(const struct hm_identity* me)
+{
+    identity = *me;
+}
+
+/* This console at the right of the title bar: nickname, client id and VPN
+   address, as the Hamachi client shows them on a PC. */
+static void drawIdentity()
+{
+    if(!identity.id[0])
+        return;
+    char tail[64];
+    snprintf(tail, sizeof(tail), "   %s   %s", identity.id, identity.address);
+    int right = 1920 - SAFE_X - textWidth(tail);
+    scene->DrawText(tail, face, right, TITLE_BASE, kTitleBlue, kWhite);
+    /* The nickname ends where the tail starts, cut before it reaches the
+       title. */
+    int left = SAFE_X + textWidth(kTitle) + Z(48);
+    int w = textWidth(identity.nick);
+    if(w > right - left)
+        w = right - left;
+    drawTextFit(identity.nick, right - w, TITLE_BASE, w, kTitleBlue, kWhite);
+}
+
 /* cur: the selected network; peer: its selected member, -1 for the network
    itself. */
 static void drawNetworkList(const struct hm_list* list, const Row* rows, int nrows, int cur, int peer)
 {
     drawSkeleton();
+    drawIdentity();
     for(int r = scrollTop; r < nrows && r < scrollTop + LIST_ROWS; r++)
     {
         int y = LIST_TOP + (r - scrollTop) * ROW_H;
@@ -819,6 +847,34 @@ void convertToAscii(char* ptr)
     while((*dst++ = *src++));
 }
 
+/* Edits *text (malloc'd, ASCII) on the system keyboard, shown at posy. The
+   buffer grows to what the keyboard writes into. False when the keyboard
+   is cancelled or the buffer cannot grow. */
+static bool imeEdit(char** text, uint32_t maxLength, float posy)
+{
+    char* buf = (char*)realloc(*text, 4096);
+    if(!buf)
+        return false;
+    *text = buf;
+    convertFromAscii(buf, 4096);
+    OrbisImeDialogSetting ime_params = {
+        .userId = (uint32_t)userID,
+        .type = ORBIS_TYPE_BASIC_LATIN,
+        .maxTextLength = maxLength,
+        .inputTextBuffer = (uint16_t*)buf,
+        .posy = posy,
+    };
+    sceImeDialogInit(&ime_params, 0);
+    while(sceImeDialogGetStatus() != 2)
+        sceKernelUsleep(100000);
+    OrbisDialogResult res;
+    memset(&res, 0, sizeof(res));
+    sceImeDialogGetResult(&res);
+    sceImeDialogForceClose();
+    convertToAscii(buf);
+    return res.endstatus == ORBIS_DIALOG_OK;
+}
+
 extern "C" void gui_preinit(void)
 {
     scene = new Scene2D(1920, 1080, 4);
@@ -1028,6 +1084,8 @@ static int listCommonKey(unsigned int keys)
         return GUI_RESTART_DAEMON;
     if((keys & ORBIS_PAD_BUTTON_R1))
         return GUI_STOP_DAEMON;
+    if((keys & ORBIS_PAD_BUTTON_R2))
+        return GUI_SET_NICK;
     if((keys & ORBIS_PAD_BUTTON_R3))
         doDumpLogs();
     if((keys & (PAD_RSTICK_UP | PAD_RSTICK_DOWN)))
@@ -1128,6 +1186,7 @@ extern "C" void gui_show_network_list(const struct hm_list* list, int* cur_net, 
         while(!*action)
         {
             drawSkeleton();
+            drawIdentity();
             drawMessage("You're not in any networks");
             drawNetworkListToolbox(TOOLBOX_EMPTY);
             flip();
@@ -1307,24 +1366,7 @@ extern "C" void gui_login(const char* form_name, char** login, char** password, 
                checkbox is reached. */
             while(idx == FIELD_NAME || idx == FIELD_PASSWORD)
             {
-                ptrs[idx] = (char*)realloc(ptrs[idx], 4096);
-                convertFromAscii(ptrs[idx], 4096);
-                OrbisImeDialogSetting ime_params = {
-                    .userId = (uint32_t)userID,
-                    .type = ORBIS_TYPE_BASIC_LATIN,
-                    .maxTextLength = 2047,
-                    .inputTextBuffer = (uint16_t*)ptrs[idx],
-                    .posy = (float)ys[idx],
-                };
-                sceImeDialogInit(&ime_params, 0);
-                while(sceImeDialogGetStatus() != 2)
-                    sceKernelUsleep(100000);
-                OrbisDialogResult res;
-                memset(&res, 0, sizeof(res));
-                sceImeDialogGetResult(&res);
-                sceImeDialogForceClose();
-                convertToAscii(ptrs[idx]);
-                if(res.endstatus != ORBIS_DIALOG_OK)
+                if(!imeEdit(&ptrs[idx], 2047, (float)ys[idx]))
                     break;
                 idx++;
                 drawLoginForm(ys, margins, ptrs, idx, checked);
@@ -1332,4 +1374,20 @@ extern "C" void gui_login(const char* form_name, char** login, char** password, 
             }
         }
     }
+}
+
+extern "C" char* gui_ask_text(const char* title, const char* initial, int max_len)
+{
+    char* text = strdup(initial ? initial : "");
+    if(!text)
+        return 0;
+    drawSkeleton();
+    scene->DrawText((char*)title, face, SAFE_X, TITLE_H + Z(64), kWhite, kBlack);
+    flip();
+    if(!imeEdit(&text, max_len, TITLE_H + Z(168)) || !text[0])
+    {
+        free(text);
+        return 0;
+    }
+    return text;
 }

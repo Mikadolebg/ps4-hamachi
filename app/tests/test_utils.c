@@ -146,9 +146,46 @@ static int test_error_string(void)
     return 0;
 }
 
+/* hamachid's status, laid out with its own format strings. */
+static int test_identity_parse(void)
+{
+    const char status[] =
+        "  version    : 2.1.0.203\n"
+        "  pid        : 1234\n"
+        "  status     : logged in\n"
+        "  client id  : 090-123-400\n"
+        "  address    : 25.1.2.5    2620:9b::1901:205\n"
+        "  nickname   : My PS4  \n"
+        "  lmi account: -\n";
+    struct hm_identity me;
+    scripted_output = status;
+    scripted_size = sizeof(status) - 1;
+    hm_identity_fetch(&me);
+    CHECK(!strcmp(me.nick, "My PS4"));                        /* inner space kept */
+    CHECK(!strcmp(me.id, "090-123-400"));
+    CHECK(!strcmp(me.address, "25.1.2.5"));                  /* IPv6 left out */
+
+    const char offline[] = "  status     : offline\n  nickname   : ";
+    hm_identity_parse(offline, sizeof(offline) - 1, &me);     /* not logged in */
+    CHECK(!me.id[0] && !me.address[0] && !me.nick[0]);
+
+    char longnick[200];
+    memset(longnick, 'n', sizeof(longnick));
+    memcpy(longnick, "  nickname   : ", 15);
+    hm_identity_parse(longnick, sizeof(longnick), &me);       /* no '\n', too long */
+    CHECK(strlen(me.nick) == sizeof(me.nick) - 1);
+
+    scripted_size = 0;
+    hm_identity_fetch(&me);                                   /* empty answer */
+    CHECK(!me.id[0]);
+    return 0;
+}
+
 int main(void)
 {
     if(test_list_parse())
+        return 1;
+    if(test_identity_parse())
         return 1;
     if(test_error_string())
         return 1;

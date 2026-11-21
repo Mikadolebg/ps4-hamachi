@@ -138,6 +138,38 @@ static void restart_daemon(int wait_for_x)
         gui_show_error_dialog(err);
 }
 
+/* R2: the keyboard, starting from the current nickname, then
+   `hamachi set-nick`. Once it answers ok, the new nickname is shown at
+   once: the server confirms it a moment later, and until then the status
+   still gives the old one. */
+static void change_nickname(struct hm_identity* me)
+{
+    char* nick = gui_ask_text("Change nickname", me->nick, sizeof(me->nick) - 1);
+    if(!nick)
+        return;
+    if(strcmp(nick, me->nick))
+    {
+        char* msg = concat3("Changing nickname to ", nick, "...");
+        gui_show_status_message(msg);
+        free(msg);
+        void* out = 0;
+        size_t sz = 0;
+        my_popen(&out, &sz, 3, "hamachi", "set-nick", nick);
+        char* errs = error_string(out, sz);
+        if(errs)
+        {
+            gui_show_error_dialog(errs);
+            free(errs);
+        }
+        else
+        {
+            snprintf(me->nick, sizeof(me->nick), "%s", nick);
+            gui_set_identity(me);
+        }
+    }
+    free(nick);
+}
+
 uint32_t get_fw_version(void);
 
 /* Copies the end of daemon.log into dst (at most dstsz - 2 bytes). */
@@ -349,8 +381,17 @@ int main(int argc, const char** argv)
     int action, netid = load_saved_netid(), saved_netid = netid;
     /* Shown when the list cannot be allocated. */
     static const struct hm_list no_networks;
+    struct hm_identity me;
+    memset(&me, 0, sizeof(me));
     for(;;)
     {
+        /* Read until the engine has logged in: before that, the status has
+           no client id. */
+        if(!me.id[0])
+        {
+            hm_identity_fetch(&me);
+            gui_set_identity(&me);
+        }
         /* Fetched again after every action, and on a timer while the
            list is shown (GUI_REFRESH, see gui.cpp): right after a daemon
            start it can stay empty until the engine has synchronised its
@@ -427,6 +468,8 @@ int main(int argc, const char** argv)
             restart_daemon(1);
         else if(action == GUI_RESTART_DAEMON) // L1
             restart_daemon(0);
+        else if(action == GUI_SET_NICK)
+            change_nickname(&me);
         else if(action == GUI_TOGGLE_ONLINE && net)
         {
             /* Disconnecting keeps the membership: the network stays in the
