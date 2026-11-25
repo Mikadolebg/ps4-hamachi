@@ -23,6 +23,9 @@ blob.bin: blob.elf
 blob-ps4-%.elf: main.c tun_ioctl.h crt-ps4-%.o
 	gcc -DPS4 -D_KERNEL -DFIRMWARE=$* -isystem ../freebsd-headers -nostdinc -nostdlib -static crt-ps4-$*.o main.c -o blob-ps4-$*.elf -ffreestanding -fPIE -mno-red-zone -g
 
+# Included by main.c.
+$(foreach fw,$(FIRMWARES),blob-ps4-$(fw).elf): netctl_ip.h
+
 blob-ps4-%.bin: blob-ps4-%.elf
 	objcopy blob-ps4-$*.elf --only-section .text --only-section .data --only-section .bss --only-section .rodata -O binary blob-ps4-$*.bin
 
