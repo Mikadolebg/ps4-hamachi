@@ -21,6 +21,7 @@ void daemon_thread(void);
 int my_popen(void** buf, size_t* sz, int argc, ...);
 void trace_log(const char* fmt, ...);
 void diag_probe(int* tun, int* overlay, int* pid, int* alive);
+void netctl_check(const char* hamachi_address);
 static int session_probe_ok(void);
 static int wait_logged_in(void);
 
@@ -392,6 +393,7 @@ int main(int argc, const char** argv)
             hm_identity_fetch(&me);
             gui_set_identity(&me);
         }
+        netctl_check(me.address);
         /* Fetched again after every action, and on a timer while the
            list is shown (GUI_REFRESH, see gui.cpp): right after a daemon
            start it can stay empty until the engine has synchronised its
