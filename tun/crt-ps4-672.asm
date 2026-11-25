@@ -31,6 +31,7 @@ sub rax, 0x1c0
 mov [rel kernel_base], rax
 jmp main
 
+global kernel_base
 kernel_base:
 dq 0
 

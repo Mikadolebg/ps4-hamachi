@@ -98,6 +98,10 @@ extern volatile int hook_passthrough;
 extern volatile int hook_refs;
 extern volatile int hook_removed;
 int new_udp_send(struct socket*, int, struct mbuf*, struct sockaddr*, struct mbuf*, struct thread*);
+/* The address hook (with the network-hook code), on the same lifecycle as
+   the pru_send hook. */
+static void netctl_hook(void);
+static void netctl_unhook_if_last(void);
 
 asm("uma_zfree_arg:\nret");
 asm("m_free_ext:\nret");
@@ -303,6 +307,7 @@ void opaque_free(void* o)
         free(op, get_M_TEMP());
         release_idx(idx);
         unhook_pru_send_if_last();
+        netctl_unhook_if_last();
         printf("[tun] tun%d: full teardown complete\n", idx);
         return;
     }
@@ -314,6 +319,7 @@ void opaque_free(void* o)
     detach_iface(op);
     release_idx(idx);
     unhook_pru_send_if_last();
+    netctl_unhook_if_last();
     printf("[tun] tun%d: interface detached, sockets and opaque leaked\n", idx);
 }
 
@@ -401,6 +407,7 @@ int tun_open(struct cdev* cdev, int oflags, int devtype, struct thread* td)
         release_idx(i);
         return (ENOMEM);
     }
+    netctl_hook();
     return devfs_set_cdevpriv(op, opaque_free);
 }
 
@@ -641,6 +648,397 @@ int new_udp_send(struct socket* so, int flags, struct mbuf* m, struct sockaddr* 
     atomic_subtract_int(&hook_refs, 1);
     return old_udp_send(so, flags, m, addr, control, td);
 }
+
+/* Address hook. Games learn the console's IPv4 address from
+   sceNetCtlGetInfo(SCE_NET_CTL_INFO_IP_ADDRESS), and some send it to the
+   other consoles, which then connect to it: Black Ops II puts it in the
+   hostaddr of its LAN sessions (DemonWare's local address). Over Hamachi
+   it is the LAN address of another home, out of reach. While a tun
+   interface has an IPv4 address, the payload answers with that address
+   instead, as Windows does for games when the Hamachi adapter comes first.
+   SCE_NET_CTL_INFO_NETMASK gets the tun netmask the same way: a game that
+   derives its broadcast address from both then gets the tun's, the only
+   one the loader sends to every member.
+
+   sceNetCtlGetInfo is a synchronous method call (operation 0x320 of the
+   ipmimgr_call system call, 0x26e) to the SceNetCtl server of SceShellCore:
+   method 0x20005, one input, the info code (4 bytes), and one output,
+   SceNetCtlInfo (256 bytes, which starts with the address as text). The
+   sysent entry of ipmimgr_call is swapped for netctl_ipmimgr_call, which
+   lets the call run, then rewrites the address in the caller's buffer.
+   Route followed from libSceNetCtl through the IPMI client's vtable to
+   the system call in libSceIpmi, and checked in the 10.50 kernel; the
+   same on 14.00.
+
+   Like the pru_send hook, the swap is undone when the last interface goes
+   away, and done again by tun_open: once the daemon stops, games get the
+   LAN address again.
+
+   Each answer given and each reason for leaving one as it is goes to the
+   klog, once per daemon start (and per change of value or caller), so a
+   console test tells which step held. */
+#ifdef PS4
+#include "netctl_ip.h"
+
+#define IPMIMGR_CALL 0x26e
+#define IPMI_INVOKE_SYNC_METHOD 0x320
+#define NETCTL_GET_INFO 0x20005
+#define NETCTL_INFO_IP_ADDRESS 14
+#define NETCTL_INFO_NETMASK 15
+
+/* The system call's arguments, one 8-byte slot each. */
+struct ipmimgr_call_args
+{
+    uint64_t op, kid, result, params, params_size, unused;
+};
+
+struct ipmi_data
+{
+    uint64_t ptr, size;
+};
+
+struct ipmi_invoke
+{
+    uint32_t method, num_in, num_out, pad0;
+    uint64_t in;   /* struct ipmi_data[num_in] */
+    uint64_t out;  /* struct ipmi_data[num_out] */
+    uint64_t ret;  /* int: the result of the method itself */
+    uint32_t flags, pad1;
+};
+_Static_assert(sizeof(struct ipmi_invoke) == 0x30, "operation 0x320 parameters");
+
+/* FreeBSD 9's struct sysent: sy_narg, then sy_call. */
+struct sysent_entry
+{
+    int narg, pad;
+    int (*call)(struct thread*, void*);
+    char rest[0x20];
+};
+_Static_assert(sizeof(struct sysent_entry) == 0x30, "struct sysent");
+
+/* Program header of the kernel's ELF image. */
+struct kelf_phdr
+{
+    uint32_t type, flags;
+    uint64_t offset, vaddr, paddr, filesz, memsz, align;
+};
+#define KELF_PT_LOAD 1
+#define KELF_PT_SCE_RELRO 0x61000010
+#define KELF_PF_X 1
+#define KELF_PF_W 2
+
+extern uint64_t kernel_base; /* set by the crt */
+
+/* Ends of the kernel's text and of its image in memory, set by
+   find_sysent. */
+static char* kernel_text_end;
+static char* kernel_image_end;
+
+static int in_kernel_text(const void* p)
+{
+    return (char*)p >= (char*)kernel_base && (char*)p < kernel_text_end;
+}
+
+/* The kernel's ELF header stays mapped at its base. Its program headers
+   give the text, to check function pointers against, and the segments
+   that can hold sysent: the writable one and SCE_RELRO, where 10.50, 13.52
+   and 14.00 keep it. sysent is the one array whose first eight entries
+   take the arguments of nosys, exit, fork, read, write, open, close and
+   wait4, with their functions in the text (one match in each kernel from
+   1.05 to 14.00). NULL if not found or not alone. */
+static struct sysent_entry* find_sysent(void)
+{
+    static const int nargs[8] = {0, 1, 0, 3, 3, 3, 1, 4};
+    char* base = (char*)kernel_base;
+    if(base[0] != 0x7f || base[1] != 'E' || base[2] != 'L' || base[3] != 'F'
+       || *(uint16_t*)(base + 0x36) != sizeof(struct kelf_phdr) || *(uint16_t*)(base + 0x38) > 32)
+        return NULL;
+    struct kelf_phdr* ph = (struct kelf_phdr*)(base + *(uint64_t*)(base + 0x20));
+    int phnum = *(uint16_t*)(base + 0x38);
+    struct kelf_phdr* text = NULL;
+    for(int i = 0; i < phnum && !text; i++)
+        if(ph[i].type == KELF_PT_LOAD && (ph[i].flags & KELF_PF_X))
+            text = &ph[i];
+    if(!text)
+        return NULL;
+    kernel_text_end = base + text->memsz;
+    kernel_image_end = kernel_text_end;
+    struct sysent_entry* found = NULL;
+    const uint64_t span = sizeof(struct sysent_entry) * (IPMIMGR_CALL + 1);
+    for(int i = 0; i < phnum; i++)
+    {
+        if(ph[i].type == KELF_PT_LOAD && ph[i].vaddr >= text->vaddr
+           && base + (ph[i].vaddr - text->vaddr) + ph[i].memsz > kernel_image_end)
+            kernel_image_end = base + (ph[i].vaddr - text->vaddr) + ph[i].memsz;
+        if(!((ph[i].type == KELF_PT_LOAD && (ph[i].flags & KELF_PF_W)) || ph[i].type == KELF_PT_SCE_RELRO))
+            continue;
+        char* seg = base + (ph[i].vaddr - text->vaddr);
+        for(uint64_t off = 0; off + span <= ph[i].filesz; off += 8)
+        {
+            struct sysent_entry* s = (struct sysent_entry*)(seg + off);
+            int k = 0;
+            while(k < 8 && s[k].narg == nargs[k] && in_kernel_text(s[k].call))
+                k++;
+            if(k < 8)
+                continue;
+            if(found)
+                return NULL;
+            found = s;
+        }
+    }
+    return found;
+}
+
+/* sysent, once find_sysent has run. */
+static struct sysent_entry* sysent_table;
+
+/* sysent[0x26e] must be ipmimgr_call: 6 arguments from 3.50 on, 5 from
+   2.00 to 3.15 (the wrapper reads the first 5 only); on 1.05 to 1.76 the
+   entry is something else. NULL if it is not. */
+static struct sysent_entry* find_ipmimgr_call(void)
+{
+    if(!sysent_table)
+        return NULL;
+    struct sysent_entry* e = sysent_table + IPMIMGR_CALL;
+    return (e->narg == 5 || e->narg == 6) && in_kernel_text(e->call) ? e : NULL;
+}
+
+/* Copies len bytes to user memory of td's process (uiomove: copyout is not
+   among the kernel functions the payload resolves). */
+static int copy_to_user(struct thread* td, uint64_t uaddr, const void* src, size_t len)
+{
+    struct iovec iov = {(void*)uaddr, len};
+    struct uio uio = {
+        .uio_iov = &iov,
+        .uio_iovcnt = 1,
+        .uio_offset = 0,
+        .uio_resid = len,
+        .uio_segflg = UIO_USERSPACE,
+        .uio_rw = UIO_READ,
+        .uio_td = td,
+    };
+    return uiomove((void*)src, len, &uio);
+}
+
+/* Stores a pointer into memory that the kernel maps read-only once
+   relocated: write protection (CR0.WP) is off for this store only, with
+   interrupts disabled on this CPU. */
+static void kernel_store_ptr(void* where, void* value)
+{
+    uint64_t flags, cr0;
+    __asm__ volatile("pushfq\n\tpopq %0\n\tcli" : "=r"(flags) :: "memory");
+    __asm__ volatile("movq %%cr0, %0" : "=r"(cr0));
+    __asm__ volatile("movq %0, %%cr0" :: "r"(cr0 & ~(1ull << 16)) : "memory");
+    *(void* volatile*)where = value;
+    __asm__ volatile("movq %0, %%cr0" :: "r"(cr0) : "memory");
+    __asm__ volatile("pushq %0\n\tpopfq" :: "r"(flags) : "memory", "cc");
+}
+
+/* The netmask of an IPv4 address of a tun interface (network order), 0 if
+   it cannot be trusted. ifa_netmask, the third pointer of struct ifaddr,
+   is only followed when it points 32 bytes past ifa_addr: there FreeBSD's
+   struct in_ifaddr keeps ia_sockmask, after ia_addr and ia_broadaddr, so
+   the read stays inside the address's own structure. */
+static uint32_t tun_netmask(const struct ifaddr* ia, uint32_t addr)
+{
+    const struct sockaddr_in* sin = (const struct sockaddr_in*)ia->ifa_addr;
+    const struct sockaddr_in* mask = (const struct sockaddr_in*)ia->ifa_netmask;
+    const struct sockaddr_in* brd = (const struct sockaddr_in*)ia->ifa_broadaddr;
+    if(mask != sin + 2 || mask->sin_family != AF_INET)
+        return 0;
+    uint32_t b = (brd == sin + 1 && brd->sin_family == AF_INET) ? brd->sin_addr.s_addr : 0;
+    return ip4_mask_valid(addr, mask->sin_addr.s_addr, b) ? mask->sin_addr.s_addr : 0;
+}
+
+/* The IPv4 address of the first tun interface that has one (network
+   order), 0 if none: no daemon, or the engine has not configured its
+   interface yet; its netmask in *mask (see tun_netmask). Same walk as
+   new_udp_send. */
+static uint32_t tun_ipv4(uint32_t* mask)
+{
+    *mask = 0;
+    for(int i = 0; i < 10; i++)
+    {
+        struct ifnet* iface = acquire_iface_reader(i);
+        if(!iface)
+            continue;
+        uint32_t addr = 0;
+        mtx_lock(&IF_ADDR_MTX(*iface));
+        for(struct ifaddr* ia = TAILQ_FIRST(&iface->if_addrhead); ia && !addr; ia = IFA_NEXT(ia))
+            if(ia->ifa_addr && ia->ifa_addr->sa_family == AF_INET)
+            {
+                addr = ((struct sockaddr_in*)ia->ifa_addr)->sin_addr.s_addr;
+                *mask = tun_netmask(ia, addr);
+            }
+        mtx_unlock(&IF_ADDR_MTX(*iface));
+        release_iface_reader(i);
+        if(addr)
+            return addr;
+    }
+    return 0;
+}
+
+/* What the klog has been told since the hook was installed: a bit per
+   reason for leaving an answer as it is, and the last value given to the
+   last caller, [0] for the address and [1] for the netmask. */
+enum
+{
+    NETCTL_SKIP_SHAPE,
+    NETCTL_SKIP_FAILED,
+    NETCTL_SKIP_NOT_TEXT,
+    NETCTL_SKIP_NO_ADDRESS,
+    NETCTL_SKIP_NO_NETMASK,
+    NETCTL_SKIP_WRITE,
+};
+static volatile u_int netctl_reported;
+static uint32_t netctl_last_value[2];
+static uint64_t netctl_last_authid[2];
+
+static int netctl_first_report(int reason)
+{
+    if(netctl_reported & (1u << reason))
+        return 0;
+    atomic_set_int(&netctl_reported, 1u << reason);
+    return 1;
+}
+
+/* Reads a finished ipmimgr_call back from the caller with copyin: true if
+   it was sceNetCtlGetInfo(IP_ADDRESS or NETMASK) and the method answered
+   an address as text, given in text with its buffer in *out. Method
+   0x20005 of another shape may belong to another server; it is reported
+   once all the same. */
+static int netctl_read_get_info(const struct ipmimgr_call_args* a, uint32_t* code,
+                                struct ipmi_data* out, char text[IP4_TEXT_SIZE])
+{
+    struct ipmi_invoke call;
+    struct ipmi_data in = {0, 0};
+    int32_t result = -1, ret = -1;
+    if((uint32_t)a->op != IPMI_INVOKE_SYNC_METHOD || a->params_size < sizeof(call)
+       || copyin((void*)a->params, &call, sizeof(call)) || call.method != NETCTL_GET_INFO)
+        return 0;
+    if(call.num_in != 1 || call.num_out != 1 || copyin((void*)call.in, &in, sizeof(in))
+       || in.size != sizeof(*code) || copyin((void*)call.out, out, sizeof(*out)))
+    {
+        if(netctl_first_report(NETCTL_SKIP_SHAPE))
+            printf("[tun] netctl: method 0x20005 with %u inputs (%llu bytes) and %u outputs left as it is\n",
+                   call.num_in, (unsigned long long)in.size, call.num_out);
+        return 0;
+    }
+    if(copyin((void*)in.ptr, code, sizeof(*code))
+       || (*code != NETCTL_INFO_IP_ADDRESS && *code != NETCTL_INFO_NETMASK))
+        return 0;
+    if(copyin((void*)a->result, &result, sizeof(result)) || result
+       || copyin((void*)call.ret, &ret, sizeof(ret)) || ret)
+    {
+        if(netctl_first_report(NETCTL_SKIP_FAILED))
+            printf("[tun] netctl: GetInfo(%u) left as it is: call 0x%x, method 0x%x\n", *code, result, ret);
+        return 0;
+    }
+    if(out->size < IP4_TEXT_SIZE || copyin((void*)out->ptr, text, IP4_TEXT_SIZE)
+       || !ip4_text_valid(text, IP4_TEXT_SIZE))
+    {
+        if(netctl_first_report(NETCTL_SKIP_NOT_TEXT))
+            printf("[tun] netctl: GetInfo(%u) left as it is: %llu-byte answer without an address\n", *code,
+                   (unsigned long long)out->size);
+        return 0;
+    }
+    return 1;
+}
+
+/* After a successful ipmimgr_call: if it was sceNetCtlGetInfo(IP_ADDRESS
+   or NETMASK) and the method answered, write the tun address or netmask
+   over the answer. Anything unexpected leaves the answer as it is. */
+static void netctl_give_tun_address(struct thread* td, const struct ipmimgr_call_args* a)
+{
+    uint32_t code, mask;
+    struct ipmi_data out;
+    char text[IP4_TEXT_SIZE];
+    if(!netctl_read_get_info(a, &code, &out, text))
+        return;
+    int is_mask = code == NETCTL_INFO_NETMASK;
+    uint32_t addr = tun_ipv4(&mask);
+    uint32_t value = is_mask ? mask : addr;
+    if(!value)
+    {
+        if(netctl_first_report(addr ? NETCTL_SKIP_NO_NETMASK : NETCTL_SKIP_NO_ADDRESS))
+            printf("[tun] netctl: GetInfo(%u) left as it is: %s\n", code,
+                   addr ? "tun netmask not found" : "no tun address yet");
+        return;
+    }
+    char mine[IP4_TEXT_SIZE];
+    ip4_format(value, mine);
+    if(copy_to_user(td, out.ptr, mine, sizeof(mine)))
+    {
+        if(netctl_first_report(NETCTL_SKIP_WRITE))
+            printf("[tun] netctl: GetInfo(%u) left as it is: answer not writable\n", code);
+        return;
+    }
+    /* One line per change of value or of caller, not per call. The caller
+       is named by its Sony authid (ucred + 0x58). */
+    uint64_t authid = *(uint64_t*)((char*)td->td_ucred + 0x58);
+    if(value != netctl_last_value[is_mask] || authid != netctl_last_authid[is_mask])
+    {
+        netctl_last_value[is_mask] = value;
+        netctl_last_authid[is_mask] = authid;
+        printf("[tun] netctl: %s given as the %s (was %s), authid 0x%llx\n", mine,
+               is_mask ? "netmask" : "IP address", text, (unsigned long long)authid);
+    }
+}
+
+static struct sysent_entry* netctl_entry; /* sysent[IPMIMGR_CALL], once found */
+static int (*old_ipmimgr_call)(struct thread*, void*);
+
+static int netctl_ipmimgr_call(struct thread* td, void* uap)
+{
+    int error = old_ipmimgr_call(td, uap);
+    if(!error)
+        netctl_give_tun_address(td, uap);
+    return error;
+}
+
+static void netctl_hook(void)
+{
+    static int searched;
+    if(!searched)
+    {
+        searched = 1;
+        sysent_table = find_sysent();
+        netctl_entry = find_ipmimgr_call();
+        printf("[tun] netctl: ipmimgr_call %s\n",
+               netctl_entry ? "found in sysent" : "not found, games keep the LAN address");
+    }
+    if(!netctl_entry || netctl_entry->call == netctl_ipmimgr_call)
+        return;
+    netctl_reported = 0;
+    netctl_last_value[0] = netctl_last_value[1] = 0;
+    old_ipmimgr_call = netctl_entry->call;
+    kernel_store_ptr(&netctl_entry->call, netctl_ipmimgr_call);
+    printf("[tun] netctl: address hook installed\n");
+}
+
+/* Calls already inside netctl_ipmimgr_call finish there: the payload page
+   is never freed, and old_ipmimgr_call keeps its value. If something else
+   has taken the entry over since, it is left alone. */
+static void netctl_unhook_if_last(void)
+{
+    if(!netctl_entry || netctl_entry->call != netctl_ipmimgr_call)
+        return;
+    for(int i = 0; i < 10; i++)
+        if(ifaces[i])
+            return;
+    kernel_store_ptr(&netctl_entry->call, old_ipmimgr_call);
+    printf("[tun] netctl: address hook removed\n");
+}
+#else
+/* FreeBSD build: no SceNetCtl. */
+static void netctl_hook(void)
+{
+}
+
+static void netctl_unhook_if_last(void)
+{
+}
+#endif
 
 int main(struct thread* td)
 {
