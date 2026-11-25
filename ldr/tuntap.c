@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "tun_wait.h"
+#include "capture.h"
 
 #ifdef DEBUG_PRINTS
 #define dbg_printf printf
@@ -116,6 +117,7 @@ ssize_t tuntap_read(int fd, char* buf, size_t cnt)
     ssize_t ans = read(fd, buf, cnt);
     if(ans <= 0)
         return ans;
+    capture_packet(buf, ans);
     dbg_printf("[tuntap] len = %d\n", ans);
     if(ans < 20)
     {
@@ -183,6 +185,7 @@ ssize_t tuntap_write(int fd, const char* buf, size_t cnt)
         for(off_t i = 14; i < cnt; i++)
             dbg_printf(" %02x", (unsigned int)(unsigned char)buf[i]);
         dbg_printf("\n");*/
+        capture_packet(buf + 14, cnt - 14);
         ssize_t ans = write(fd, buf + 14, cnt - 14);
         if(ans < 0)
         {
