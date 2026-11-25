@@ -23,6 +23,7 @@
 #include "handles.h"
 #include "tun_wait.h"
 #include "sock_wait.h"
+#include "capture.h"
 #undef fileno
 int fileno(FILE*);
 #undef stdout
@@ -386,6 +387,7 @@ int impl_open64(const char* path, int flags, mode_t mode)
         fd = open(path, flags2, mode);
     else if(!strcmp(path, "/dev/net/tun"))
     {
+        capture_start();
         if(g_tun_hold_fd >= 0)
             fd = dup(g_tun_hold_fd);
         else
