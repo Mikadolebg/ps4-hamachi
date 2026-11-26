@@ -12,6 +12,7 @@ ldr/ldr
 tun/*.o
 tun/blob-ps4-*.bin
 tun/blob-ps4-*.elf
+tun/tun_build.h
 pkg/*.pkg
 
 # Local toolchain: nix-portable, nixpkgs, saved Nix store (build/README.md)
