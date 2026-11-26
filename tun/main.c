@@ -357,6 +357,9 @@ struct opaque* opaque_alloc(struct thread* td, int idx)
     if(!op->iface)
         goto fail_iface;
     op->iface->if_flags |= IFF_BROADCAST;
+    /* Games join multicast groups, and send to them, through the address
+       that the netctl hook gives them, which is this interface's. */
+    op->iface->if_flags |= IFF_MULTICAST;
     if_initname(op->iface, "tun", idx);
     op->iface->if_softc = NULL;
     op->iface->if_mtu = 512;
@@ -648,12 +651,21 @@ static void send_to_tun_broadcasts(struct socket* so, int flags, struct mbuf* m,
     }
 }
 
+/* Broadcast address of the console's LAN (network order), learned by the
+   netctl hook from the system's answers; 0 until then. Datagrams sent to
+   it are copied to the tun broadcasts like those sent to 255.255.255.255:
+   a game that computed it before Hamachi started, or from the interface
+   list, reaches the members too. */
+static volatile uint32_t lan_broadcast;
+
 int new_udp_send(struct socket* so, int flags, struct mbuf* m, struct sockaddr* addr, struct mbuf* control, struct thread* td)
 {
     if(hook_passthrough)
         return old_udp_send(so, flags, m, addr, control, td);
     atomic_add_int(&hook_refs, 1);
     struct sockaddr_in* sin = (void*)addr;
+    if(sin && sin->sin_family == AF_INET && lan_broadcast && sin->sin_addr.s_addr == lan_broadcast)
+        send_to_tun_broadcasts(so, flags, m, sin, control, td);
     if(sin && sin->sin_family == AF_INET && sin->sin_addr.s_addr == INADDR_BROADCAST)
         send_to_tun_broadcasts(so, flags, m, sin, control, td);
     atomic_subtract_int(&hook_refs, 1);
@@ -956,6 +968,28 @@ static int netctl_read_get_info(const struct ipmimgr_call_args* a, uint32_t* cod
     return 1;
 }
 
+/* Learns the LAN's broadcast address (lan_broadcast) from the system's own
+   answers, before they are rewritten: the console's address (code 14) and
+   its netmask (code 15). Networks of fewer than four addresses (/31, /32)
+   have none. */
+static uint32_t lan_addr, lan_mask; /* network order */
+
+static void netctl_learn_lan(uint32_t code, const char text[IP4_TEXT_SIZE])
+{
+    if(code == NETCTL_INFO_IP_ADDRESS)
+        lan_addr = ip4_parse(text);
+    else
+        lan_mask = ip4_parse(text);
+    uint32_t brd = lan_addr | ~lan_mask;
+    if(!lan_addr || !ip4_mask_valid(lan_addr, lan_mask, 0) || __builtin_bswap32(~lan_mask) < 3
+       || brd == lan_broadcast)
+        return;
+    lan_broadcast = brd;
+    char shown[IP4_TEXT_SIZE];
+    ip4_format(brd, shown);
+    printf("[tun] netctl: LAN broadcast %s also sent to the tun broadcasts\n", shown);
+}
+
 /* After a successful ipmimgr_call: if it was sceNetCtlGetInfo(IP_ADDRESS
    or NETMASK) and the method answered, write the tun address or netmask
    over the answer. Anything unexpected leaves the answer as it is. */
@@ -966,6 +1000,7 @@ static void netctl_give_tun_address(struct thread* td, const struct ipmimgr_call
     char text[IP4_TEXT_SIZE];
     if(!netctl_read_get_info(a, &code, &out, text))
         return;
+    netctl_learn_lan(code, text);
     int is_mask = code == NETCTL_INFO_NETMASK;
     uint32_t addr = tun_ipv4(&mask);
     uint32_t value = is_mask ? mask : addr;
