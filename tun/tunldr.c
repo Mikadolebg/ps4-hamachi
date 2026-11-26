@@ -276,7 +276,10 @@ extern char blob_1400_end[];
 extern char blob_1402[];
 extern char blob_1402_end[];
 
-static unsigned long long get_syscall()
+/* get_syscall and load_start_module run in kernel mode (see load_tun_tsr). */
+#define KEXEC_TEXT __attribute__((section("tun_kexec")))
+
+KEXEC_TEXT static unsigned long long get_syscall()
 {
     unsigned int eax, ecx = 0xc0000082, edx;
     asm volatile("rdmsr":"=a"(eax),"=d"(edx):"c"(ecx));
@@ -289,7 +292,7 @@ struct uap
     int arg;
 };
 
-static void load_start_module(void* td, struct uap* uap)
+KEXEC_TEXT static void load_start_module(void* td, struct uap* uap)
 {
     unsigned long long kernel_base = get_syscall() - 0x1c0;
     unsigned long long kernel_map;
@@ -1165,7 +1168,26 @@ static void load_start_module(void* td, struct uap* uap)
     ((void(*)(void*))buf)(td);
 }
 
+/* kexec runs load_start_module in kernel mode, where the kernel's page
+   fault handler panics on any fault at a user address made without a
+   recovery handler (Fatal trap 12). That code is this eboot's text, which
+   is mapped on demand: its pages, the tun_kexec section placed by
+   app/link.x, are wired with mlock for the duration of the call. If they
+   cannot be, the payload is not loaded. */
+extern const char __kexec_text_start[], __kexec_text_end[];
+int mlock(const void* addr, unsigned long len);
+int munlock(const void* addr, unsigned long len);
+int* __error(void);
+void trace_log(const char* fmt, ...);
+
 void load_tun_tsr(int ver)
 {
+    unsigned long len = __kexec_text_end - __kexec_text_start;
+    if(mlock(__kexec_text_start, len))
+    {
+        trace_log("tun: kexec code not wired (mlock errno %d), payload not loaded", *__error());
+        return;
+    }
     kexec(load_start_module, ver);
+    munlock(__kexec_text_start, len);
 }

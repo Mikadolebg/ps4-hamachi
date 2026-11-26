@@ -17,6 +17,12 @@ SECTIONS
 
 		# original .text
 		*(.text)
+
+		# Code that GoldHEN's kexec runs in kernel mode (tun/tunldr.c),
+		# between bounds that its caller passes to mlock.
+		__kexec_text_start = .;
+		*(tun_kexec)
+		__kexec_text_end = .;
 	}
 
 	.rodata : ALIGN(0x10) {
