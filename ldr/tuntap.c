@@ -37,9 +37,12 @@ void tuntap_set_brdaddr(in_addr_t b)
     brdaddr = b;
 }
 
+/* Broadcasts, and multicast too, go in a broadcast frame: the engine sends
+   those to every member of the network, and each member's IP stack keeps
+   the multicast datagrams of the groups it joined. */
 int get_mac_for_ip_mbbr(in_addr_t addr, char* mac)
 {
-    if(addr == brdaddr)
+    if(addr == brdaddr || addr == INADDR_BROADCAST || IN_MULTICAST(ntohl(addr)))
     {
         for(int i = 0; i < 6; i++)
             mac[i] = (char)0xff;
@@ -172,7 +175,9 @@ ssize_t tuntap_write(int fd, const char* buf, size_t cnt)
         if(buf[i] != (char)0xff)
             is_broadcast = 0;
     }
-    if(!is_targeted && !is_broadcast)
+    /* Group bit set: a multicast frame (01:00:5e:...), as a member running
+       Windows sends a multicast datagram. */
+    if(!is_targeted && !is_broadcast && !(buf[0] & 1))
     {
         dbg_printf("[tuntap] packet is not for us, dropping\n");
         return cnt; // drop

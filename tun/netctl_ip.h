@@ -48,6 +48,30 @@ static inline int ip4_mask_valid(uint32_t addr, uint32_t mask, uint32_t brd)
     return !brd || (addr | ~mask) == brd;
 }
 
+/* The address (network byte order) that a valid text (ip4_text_valid)
+   holds; 0 if a group is above 255. */
+static inline uint32_t ip4_parse(const char* s)
+{
+    uint32_t addr = 0;
+    unsigned char* b = (unsigned char*)&addr;
+    unsigned group = 0;
+    int i = 0;
+    for(;; s++)
+    {
+        if(*s >= '0' && *s <= '9')
+        {
+            group = group * 10 + (*s - '0');
+            if(group > 255)
+                return 0;
+            continue;
+        }
+        b[i++] = group;
+        group = 0;
+        if(*s != '.' || i == 4)
+            return addr;
+    }
+}
+
 /* Writes the address (network byte order) as dotted text into out,
    padded with NULs to IP4_TEXT_SIZE bytes. */
 static inline void ip4_format(uint32_t addr, char out[IP4_TEXT_SIZE])

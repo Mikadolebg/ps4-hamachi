@@ -78,11 +78,24 @@ static void test_mask(void)
     check(!mask_valid("25.1.2.5", "255.255.255.0", "25.255.255.255"), "broadcast of another mask");
 }
 
+static void test_parse(void)
+{
+    static const char* cases[] = {"192.168.0.11", "25.1.2.5", "0.0.0.0", "255.255.255.255", "10.0.0.1"};
+    for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+        check(ip4_parse(cases[i]) == inet_addr(cases[i]), cases[i]);
+    check(ip4_parse("256.1.1.1") == 0, "group above 255");
+    check(ip4_parse("1.2.3.999") == 0, "last group above 255");
+    char out[IP4_TEXT_SIZE];
+    ip4_format(ip4_parse("172.16.254.3"), out);
+    check(!strcmp(out, "172.16.254.3"), "parse then format");
+}
+
 int main(void)
 {
     test_valid();
     test_format();
     test_mask();
+    test_parse();
     if(failures)
         return 1;
     printf("test_netctl_ip: OK\n");
