@@ -17,6 +17,13 @@
    EPIPE when the device can receive no more. */
 #define TUN_IOC_WAIT_PACKET 0x4004bef2
 
+/* int, from user space (IOC_IN, 0x80000000): MTU of this fd's interface,
+   TUN_MTU_MIN to TUN_MTU_MAX (the engine asks for Hamachi's, 1404). The
+   interface starts at 512. A driver without it answers ENOTTY. */
+#define TUN_IOC_SET_MTU 0x8004bef3
+#define TUN_MTU_MIN 576   /* datagram size every IPv4 host must accept */
+#define TUN_MTU_MAX 1500  /* Ethernet's */
+
 /* read() never blocks: it fails with EWOULDBLOCK when no packet is queued. */
 #define TUN_CAP_NONBLOCKING_READ 1
 /* TUN_IOC_WAIT_PACKET is available. */

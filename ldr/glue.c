@@ -1044,8 +1044,12 @@ int impl_ioctl(int fd, int cmd, void* data)
     }
     else if(cmd == 35106) // SIOCSIFMTU
     {
-        dbg_printf("SIOCSIFMTU! (stub)\n");
-        dbg_printf("mtu = %d\n", r->ifr_ifru.ifru_mtu);
+        /* The engine's MTU (Hamachi's, 1404) goes to the driver. A driver
+           loaded before TUN_IOC_SET_MTU existed (until the console
+           reboots) keeps 512, and the engine is not told. */
+        int mtu = r->ifr_ifru.ifru_mtu;
+        if(g_tun_hold_fd < 0 || ioctl(g_tun_hold_fd, TUN_IOC_SET_MTU, &mtu) < 0)
+            printf("[ldr] tun MTU %d not set (errno %d)\n", mtu, g_tun_hold_fd < 0 ? EBADF : errno);
         return 0;
     }
     else if(cmd == 35091) // SIOCGIFLAGS

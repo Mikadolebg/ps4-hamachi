@@ -541,6 +541,17 @@ int tun_ioctl(struct cdev* dev, u_long cmd, caddr_t data, int fflag, struct thre
         *(int*)data = o->idx;
         return (0);
     }
+    if((unsigned int)cmd == TUN_IOC_SET_MTU)
+    {
+        int mtu = *(int*)data;
+        if(mtu < TUN_MTU_MIN || mtu > TUN_MTU_MAX)
+            return (EINVAL);
+        struct opaque* o = NULL;
+        devfs_get_cdevpriv((void**)&o);
+        o->iface->if_mtu = mtu;
+        printf("[tun] tun%d: mtu %d\n", o->idx, mtu);
+        return (0);
+    }
     return (ENOTTY);
 }
 
