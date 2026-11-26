@@ -12,6 +12,7 @@
 #include "gui.h"
 
 int maybe_load_tun(void);
+int tun_driver_current(void);
 int init_daemon(void);
 void redirect_console(void);
 int start_daemon(void);
@@ -87,6 +88,13 @@ char* concat3(const char* s1, const char* s2, const char* s3)
 #define DAEMON_STUCK 3
 static const char daemon_stuck_msg[] =
     "The previous Hamachi daemon is stuck and cannot be stopped.\n\n"
+    "Restart the PS4, then open Hamachi again.";
+
+/* The kernel driver of an update only replaces the running one at the next
+   boot: until then the driver of the previous version runs, and its daemon
+   may still be running in the background. */
+static const char driver_outdated_msg[] =
+    "Hamachi was updated, but the PS4 still runs the previous version.\n\n"
     "Restart the PS4, then open Hamachi again.";
 
 static const char login_failed_msg[] =
@@ -355,6 +363,14 @@ int main(int argc, const char** argv)
        screen says that the app is starting instead of staying black. */
     gui_init();
     gui_show_status_message("Starting...");
+    if(!tun_driver_current())
+    {
+        /* Nothing of the previous version keeps running: its daemon is
+           stopped, and none is started over its driver. */
+        int stopped = stop_daemon();
+        trace_log("gui: the kernel driver is not this version's, daemon stop = %d", stopped);
+        gui_show_error_screen(driver_outdated_msg); //noreturn
+    }
     int d_st = start_daemon();
     trace_log("gui: start_daemon = %d", d_st);
     if(d_st > 0)

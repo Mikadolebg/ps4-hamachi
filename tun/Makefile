@@ -27,6 +27,18 @@ blob-ps4-%.elf: main.c tun_ioctl.h crt-ps4-%.o
 $(foreach fw,$(FIRMWARES),blob-ps4-$(fw).elf): netctl_ip.h
 $(foreach fw,$(FIRMWARES),blob-ps4-$(fw).elf): lan_view.h
 $(foreach fw,$(FIRMWARES),blob-ps4-$(fw).elf): mcast.h
+$(foreach fw,$(FIRMWARES),blob-ps4-$(fw).elf): tun_build.h
+blob.elf tunldr.o: tun_build.h
+
+# The build of the driver: the first 8 hex digits of the SHA-256 of its
+# sources. The payload answers it on /dev/tunctl and tunldr carries it, so
+# that the app tells a driver loaded at boot by another version.
+tun_build.h: main.c tun_ioctl.h netctl_ip.h lan_view.h mcast.h $(sort $(wildcard crt-ps4-*.asm))
+	printf '#define TUN_BUILD 0x%su\n' "$$(cat $^ | sha256sum | cut -c1-8)" > $@
+
+clean: clean-build
+clean-build:
+	rm -f tun_build.h
 
 # tunldr copies a payload without relocating it: check_payload.py refuses
 # one whose data holds its own link addresses.

@@ -590,6 +590,26 @@ struct cdevsw tun_vtable = {
     .d_name = NULL,
 };
 
+/* /dev/tunctl answers the build of this driver without creating an
+   interface. A newer driver only replaces this one at the next boot: the
+   app compares the build with the one it carries. */
+#include "tun_build.h"
+
+static int tunctl_ioctl(struct cdev* dev, u_long cmd, caddr_t data, int fflag, struct thread* td)
+{
+    if((unsigned int)cmd != TUN_IOC_GET_BUILD)
+        return (ENOTTY);
+    *(unsigned int*)data = TUN_BUILD;
+    return (0);
+}
+
+/* Filled by main, as tun_vtable. */
+struct cdevsw tunctl_vtable = {
+    .d_version = D_VERSION,
+    .d_ioctl = NULL,
+    .d_name = NULL,
+};
+
 int(*old_udp_send)(struct socket*, int, struct mbuf*, struct sockaddr*, struct mbuf*, struct thread*);
 
 /* UDP send hook: a broadcast to 255.255.255.255 is also sent to the
@@ -1664,6 +1684,15 @@ int main(struct thread* td)
         printf("[tun] make_dev_p error %d, an earlier payload owns /dev/tun\n", md_err);
         return 0;
     }
+    struct cdev* ctl = 0;
+    tunctl_vtable.d_ioctl = tunctl_ioctl;
+    tunctl_vtable.d_name = "tunctl";
+    int ctl_err = make_dev_p(MAKEDEV_CHECKNAME | MAKEDEV_WAITOK, &ctl, &tunctl_vtable, 0, UID_ROOT, GID_WHEEL, 0600,
+                             "tunctl");
+    if(ctl_err)
+        printf("[tun] /dev/tunctl not created (error %d), build 0x%08x\n", ctl_err, TUN_BUILD);
+    else
+        printf("[tun] build 0x%08x\n", TUN_BUILD);
     /* This copy owns the cdev: hook pru_send. */
     struct pr_usrreqs* ur = get_udp_usrreqs();
     if(ur->pru_send != new_udp_send)

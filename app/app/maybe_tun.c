@@ -38,6 +38,41 @@ int maybe_load_tun(void)
     return status;
 }
 
+#include "../../tun/tun_ioctl.h"
+
+int ioctl(int, unsigned long, ...);
+unsigned int tun_payload_build(void);
+
+/* *result: 1 if the driver in the kernel is the one this app carries, 0 if
+   it was loaded at boot by another version (another build on /dev/tunctl,
+   or no /dev/tunctl: older than it), -1 if no driver is loaded yet. */
+static void do_tun_driver_current(void* p_result)
+{
+    int* result = p_result;
+    if(access("/dev/tun", 0 /* F_OK */))
+    {
+        *result = -1;
+        return;
+    }
+    unsigned int build = 0;
+    int fd = open(TUN_CTL_PATH, 0 /* O_RDONLY */);
+    int rc = fd < 0 ? -1 : ioctl(fd, TUN_IOC_GET_BUILD, &build);
+    if(rc)
+        trace_log("tun: the loaded driver gives no build (errno %d): loaded by an older version", errno);
+    else
+        trace_log("tun: loaded driver build 0x%08x, this app's 0x%08x", build, tun_payload_build());
+    if(fd >= 0)
+        close(fd);
+    *result = !rc && build == tun_payload_build();
+}
+
+int tun_driver_current(void)
+{
+    int result;
+    jbc_run_as_root(do_tun_driver_current, &result, CWD_RESET);
+    return result;
+}
+
 /* Safe-mode diagnostics (see main.c), read-only: whether /dev/tun exists,
    whether the overlay is mounted (same test as start_daemon: NPXS21000
    visible under /mnt/daemons), and the pid of the daemon from its pid file

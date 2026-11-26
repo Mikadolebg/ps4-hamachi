@@ -1191,3 +1191,12 @@ void load_tun_tsr(int ver)
     kexec(load_start_module, ver);
     munlock(__kexec_text_start, len);
 }
+
+#include "tun_build.h"
+
+/* The build of the payloads above, the one the driver answers on
+   /dev/tunctl once loaded (TUN_IOC_GET_BUILD). */
+unsigned int tun_payload_build(void)
+{
+    return TUN_BUILD;
+}
