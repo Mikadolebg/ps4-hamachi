@@ -26,7 +26,12 @@ blob-ps4-%.elf: main.c tun_ioctl.h crt-ps4-%.o
 # Included by main.c.
 $(foreach fw,$(FIRMWARES),blob-ps4-$(fw).elf): netctl_ip.h
 
+# tunldr copies a payload without relocating it: check_payload.py refuses
+# one whose data holds its own link addresses.
+$(foreach fw,$(FIRMWARES),blob-ps4-$(fw).bin): check_payload.py
+
 blob-ps4-%.bin: blob-ps4-%.elf
+	python3 check_payload.py blob-ps4-$*.elf
 	objcopy blob-ps4-$*.elf --only-section .text --only-section .data --only-section .bss --only-section .rodata -O binary blob-ps4-$*.bin
 
 tunldr.o: tunldr.c $(foreach fw,$(FIRMWARES),blob-ps4-$(fw).bin blob-ps4-$(fw).elf)
