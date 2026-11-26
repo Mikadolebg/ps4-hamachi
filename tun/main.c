@@ -102,6 +102,8 @@ int new_udp_send(struct socket*, int, struct mbuf*, struct sockaddr*, struct mbu
    the pru_send hook. */
 static void netctl_hook(void);
 static void netctl_unhook_if_last(void);
+static void game_calls_hook(void);
+static void game_calls_unhook_if_last(void);
 
 asm("uma_zfree_arg:\nret");
 asm("m_free_ext:\nret");
@@ -308,6 +310,7 @@ void opaque_free(void* o)
         release_idx(idx);
         unhook_pru_send_if_last();
         netctl_unhook_if_last();
+        game_calls_unhook_if_last();
         printf("[tun] tun%d: full teardown complete\n", idx);
         return;
     }
@@ -320,6 +323,7 @@ void opaque_free(void* o)
     release_idx(idx);
     unhook_pru_send_if_last();
     netctl_unhook_if_last();
+    game_calls_unhook_if_last();
     printf("[tun] tun%d: interface detached, sockets and opaque leaked\n", idx);
 }
 
@@ -411,6 +415,7 @@ int tun_open(struct cdev* cdev, int oflags, int devtype, struct thread* td)
         return (ENOMEM);
     }
     netctl_hook();
+    game_calls_hook();
     return devfs_set_cdevpriv(op, opaque_free);
 }
 
@@ -1075,6 +1080,247 @@ static void netctl_unhook_if_last(void)
     kernel_store_ptr(&netctl_entry->call, old_ipmimgr_call);
     printf("[tun] netctl: address hook removed\n");
 }
+
+/* Interface lists. Games can also read the console's address in the list
+   of its interfaces: sceNetGetIfList and sceNetConfigGetIfaddr
+   (netgetiflist, system call 125), getifaddrs, which Mono uses for Unity
+   games (sysctl NET_RT_IFLIST), and the SIOCGIF ioctls (sceNetIoctl). For
+   the processes of games and apps, the LAN interface's IPv4 address,
+   broadcast address and netmask read there become the tun interface's
+   (lan_view.h), as in sceNetCtlGetInfo's answers. Those processes run in
+   a jail. System processes, SceShellCore among them, which manages the
+   network, run in prison0 and see the interfaces as they are. The daemon,
+   moved to prison0 by the jailbreak, gives prison0's address when the
+   hooks go in: it must lie in the kernel image, where prison0 is, or
+   nothing is hooked. Nothing changes until the netctl hook has learned the
+   LAN's address and netmask. Each kind of list rewritten is reported once
+   per daemon start, with the caller's authid. */
+#include "lan_view.h"
+
+#define SYS_IOCTL 54
+#define SYS_NETGETIFLIST 125
+#define SYS___SYSCTL 202
+#define UCRED_PRISON 0x30     /* cr_prison, as libjbc reads it */
+#define LISTS_MAX_IFLIST 32   /* netgetiflist entries looked at */
+#define LISTS_MAX_BYTES 65536 /* larger results are left as they are */
+#define LISTS_CTL_NET 4
+#define LISTS_PF_ROUTE 17
+#define LISTS_NET_RT_IFLIST 3
+
+/* A system call that the payload wraps for the processes of games: its
+   number and argument count, its wrapper, and once found, its sysent entry
+   and the function it held. */
+struct game_call
+{
+    int num, narg;
+    const char* name;
+    int (*wrapper)(struct thread*, void*);
+    int (*old)(struct thread*, void*);
+    struct sysent_entry* entry;
+};
+
+static int lists_netgetiflist(struct thread* td, void* uap);
+static int lists_ioctl(struct thread* td, void* uap);
+static int lists_sysctl(struct thread* td, void* uap);
+
+enum
+{
+    GAME_NETGETIFLIST,
+    GAME_IOCTL,
+    GAME_SYSCTL,
+    GAME_CALLS
+};
+static struct game_call game_calls[GAME_CALLS];
+
+static void game_call_set(int i, int num, int narg, const char* name, int (*wrapper)(struct thread*, void*))
+{
+    game_calls[i].num = num;
+    game_calls[i].narg = narg;
+    game_calls[i].name = name;
+    game_calls[i].wrapper = wrapper;
+}
+
+/* Filled at run time, as main fills tun_vtable: tunldr copies the payload
+   without relocating it, so a pointer in initialised data would keep its
+   link address. */
+static void game_calls_fill(void)
+{
+    game_call_set(GAME_NETGETIFLIST, SYS_NETGETIFLIST, 3, "netgetiflist", lists_netgetiflist);
+    game_call_set(GAME_IOCTL, SYS_IOCTL, 3, "ioctl", lists_ioctl);
+    game_call_set(GAME_SYSCTL, SYS___SYSCTL, 6, "sysctl", lists_sysctl);
+}
+static void* prison0_addr;
+static volatile u_int game_calls_reported; /* bit per game_calls entry */
+
+static void* td_prison(struct thread* td)
+{
+    return *(void**)((char*)td->td_ucred + UCRED_PRISON);
+}
+
+/* The swap for td, if its process is jailed and both the LAN's and the tun
+   interface's identities are known. */
+static int game_swap(struct thread* td, struct lan_swap* s)
+{
+    if(td_prison(td) == prison0_addr || !lan_addr || !lan_mask)
+        return 0;
+    uint32_t mask, addr = tun_ipv4(&mask);
+    if(!addr || !mask)
+        return 0;
+    s->lan_addr = lan_addr;
+    s->lan_brd = lan_addr | ~lan_mask;
+    s->lan_mask = lan_mask;
+    s->tun_addr = addr;
+    s->tun_brd = addr | ~mask;
+    s->tun_mask = mask;
+    return 1;
+}
+
+/* Applies swap to the len bytes of td's memory at uaddr. */
+static void swap_user(struct thread* td, int call, uint64_t uaddr, size_t len,
+                      int (*swap)(unsigned char*, size_t, const struct lan_swap*), const struct lan_swap* s)
+{
+    if(!uaddr || !len || len > LISTS_MAX_BYTES)
+        return;
+    unsigned char* buf = malloc(len, get_M_TEMP(), M_WAITOK);
+    if(!buf)
+        return;
+    if(!copyin((void*)uaddr, buf, len) && swap(buf, len, s) && !copy_to_user(td, uaddr, buf, len)
+       && !(game_calls_reported & (1u << call)))
+    {
+        atomic_set_int(&game_calls_reported, 1u << call);
+        printf("[tun] games: %s of authid 0x%llx given the tun address\n", game_calls[call].name,
+               (unsigned long long)*(uint64_t*)((char*)td->td_ucred + 0x58));
+    }
+    free(buf, get_M_TEMP());
+}
+
+/* The system calls' arguments, one 8-byte slot each. */
+struct lists_netgetiflist_args
+{
+    uint64_t buf, n, flags;
+};
+
+struct lists_ioctl_args
+{
+    uint64_t fd, cmd, data;
+};
+
+struct lists_sysctl_args
+{
+    uint64_t name, namelen, old, oldlenp, new, newlen;
+};
+
+struct lists_ifconf
+{
+    int32_t len, pad;
+    uint64_t buf;
+};
+
+static int lists_netgetiflist(struct thread* td, void* uap)
+{
+    int error = game_calls[GAME_NETGETIFLIST].old(td, uap);
+    const struct lists_netgetiflist_args* a = uap;
+    struct lan_swap s;
+    if(!error && a->buf && game_swap(td, &s))
+        swap_user(td, GAME_NETGETIFLIST, a->buf,
+                  (a->n < LISTS_MAX_IFLIST ? a->n : LISTS_MAX_IFLIST) * IFLIST_ENTRY, lan_swap_iflist, &s);
+    return error;
+}
+
+/* Every ioctl of every process comes through here: the command is tested
+   first. */
+static int lists_ioctl(struct thread* td, void* uap)
+{
+    int error = game_calls[GAME_IOCTL].old(td, uap);
+    const struct lists_ioctl_args* a = uap;
+    uint32_t cmd = a->cmd;
+    struct lan_swap s;
+    if(error || (cmd != SIOCGIFADDR && cmd != SIOCGIFBRDADDR && cmd != SIOCGIFNETMASK && cmd != SIOCGIFCONF)
+       || !game_swap(td, &s))
+        return error;
+    if(cmd == SIOCGIFCONF)
+    {
+        struct lists_ifconf ifc;
+        if(!copyin((void*)a->data, &ifc, sizeof(ifc)) && ifc.len > 0)
+            swap_user(td, GAME_IOCTL, ifc.buf, ifc.len, lan_swap_ifconf, &s);
+    }
+    else
+        swap_user(td, GAME_IOCTL, a->data, 32,
+                  cmd == SIOCGIFADDR ? lan_swap_ifr_addr : cmd == SIOCGIFBRDADDR ? lan_swap_ifr_brd : lan_swap_ifr_mask,
+                  &s);
+    return error;
+}
+
+/* Every sysctl comes through here too: the caller's jail is tested before
+   anything is read. */
+static int lists_sysctl(struct thread* td, void* uap)
+{
+    int error = game_calls[GAME_SYSCTL].old(td, uap);
+    const struct lists_sysctl_args* a = uap;
+    int32_t name[5];
+    uint64_t len;
+    struct lan_swap s;
+    if(error || !a->old || !a->oldlenp || (uint32_t)a->namelen < 5 || td_prison(td) == prison0_addr
+       || copyin((void*)a->name, name, sizeof(name)) || name[0] != LISTS_CTL_NET || name[1] != LISTS_PF_ROUTE
+       || name[2] != 0 || name[4] != LISTS_NET_RT_IFLIST || copyin((void*)a->oldlenp, &len, sizeof(len))
+       || !game_swap(td, &s))
+        return error;
+    swap_user(td, GAME_SYSCTL, a->old, len, lan_swap_rtmsgs, &s);
+    return error;
+}
+
+/* After netctl_hook, which finds sysent. */
+static void game_calls_hook(void)
+{
+    static int searched;
+    if(!searched)
+    {
+        searched = 1;
+        game_calls_fill();
+        prison0_addr = td_prison(curthread);
+        int ok = sysent_table && (char*)prison0_addr >= (char*)kernel_base && (char*)prison0_addr < kernel_image_end;
+        for(int i = 0; i < GAME_CALLS; i++)
+        {
+            struct sysent_entry* e = ok ? sysent_table + game_calls[i].num : NULL;
+            game_calls[i].entry = e && e->narg == game_calls[i].narg && in_kernel_text(e->call) ? e : NULL;
+            printf("[tun] games: %s %s\n", game_calls[i].name, game_calls[i].entry ? "found in sysent" : "not hooked");
+        }
+    }
+    int installed = 0;
+    for(int i = 0; i < GAME_CALLS; i++)
+    {
+        struct game_call* c = &game_calls[i];
+        if(!c->entry || c->entry->call == c->wrapper)
+            continue;
+        if(!installed)
+            game_calls_reported = 0;
+        c->old = c->entry->call;
+        kernel_store_ptr(&c->entry->call, c->wrapper);
+        installed = 1;
+    }
+    if(installed)
+        printf("[tun] games: system call hooks installed\n");
+}
+
+/* As netctl_unhook_if_last. */
+static void game_calls_unhook_if_last(void)
+{
+    for(int i = 0; i < 10; i++)
+        if(ifaces[i])
+            return;
+    int removed = 0;
+    for(int i = 0; i < GAME_CALLS; i++)
+    {
+        struct game_call* c = &game_calls[i];
+        if(c->entry && c->entry->call == c->wrapper)
+        {
+            kernel_store_ptr(&c->entry->call, c->old);
+            removed = 1;
+        }
+    }
+    if(removed)
+        printf("[tun] games: system call hooks removed\n");
+}
 #else
 /* FreeBSD build: no SceNetCtl. */
 static void netctl_hook(void)
@@ -1082,6 +1328,14 @@ static void netctl_hook(void)
 }
 
 static void netctl_unhook_if_last(void)
+{
+}
+
+static void game_calls_hook(void)
+{
+}
+
+static void game_calls_unhook_if_last(void)
 {
 }
 #endif
