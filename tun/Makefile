@@ -26,6 +26,7 @@ blob-ps4-%.elf: main.c tun_ioctl.h crt-ps4-%.o
 # Included by main.c.
 $(foreach fw,$(FIRMWARES),blob-ps4-$(fw).elf): netctl_ip.h
 $(foreach fw,$(FIRMWARES),blob-ps4-$(fw).elf): lan_view.h
+$(foreach fw,$(FIRMWARES),blob-ps4-$(fw).elf): mcast.h
 
 # tunldr copies a payload without relocating it: check_payload.py refuses
 # one whose data holds its own link addresses.

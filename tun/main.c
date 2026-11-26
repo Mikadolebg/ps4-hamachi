@@ -104,6 +104,11 @@ static void netctl_hook(void);
 static void netctl_unhook_if_last(void);
 static void game_calls_hook(void);
 static void game_calls_unhook_if_last(void);
+/* Multicast of games (with the game calls), for new_udp_send and
+   tun_output. */
+static int mcast_send(struct socket* so, int flags, struct mbuf* m, struct sockaddr_in* sin, struct mbuf* control,
+                      struct thread* td);
+static void mcast_on_output(unsigned char* pkt, size_t len);
 
 asm("uma_zfree_arg:\nret");
 asm("m_free_ext:\nret");
@@ -220,6 +225,7 @@ int tun_output(struct ifnet* i, struct mbuf* m, struct sockaddr* a, struct route
     if(data)
     {
         m_copydata(m, 0, sz, data);
+        mcast_on_output(data, sz);
         struct iovec iov = {data, sz};
         struct uio uio = {
             .uio_iov = &iov,
@@ -669,6 +675,12 @@ int new_udp_send(struct socket* so, int flags, struct mbuf* m, struct sockaddr* 
         return old_udp_send(so, flags, m, addr, control, td);
     atomic_add_int(&hook_refs, 1);
     struct sockaddr_in* sin = (void*)addr;
+    if(sin && sin->sin_family == AF_INET && IN_MULTICAST(ntohl(sin->sin_addr.s_addr)))
+    {
+        int rv = mcast_send(so, flags, m, sin, control, td);
+        atomic_subtract_int((volatile u_int*)&hook_refs, 1);
+        return rv;
+    }
     if(sin && sin->sin_family == AF_INET && lan_broadcast && sin->sin_addr.s_addr == lan_broadcast)
         send_to_tun_broadcasts(so, flags, m, sin, control, td);
     if(sin && sin->sin_family == AF_INET && sin->sin_addr.s_addr == INADDR_BROADCAST)
@@ -1098,6 +1110,7 @@ static void netctl_unhook_if_last(void)
 #include "lan_view.h"
 
 #define SYS_IOCTL 54
+#define SYS_SETSOCKOPT 105
 #define SYS_NETGETIFLIST 125
 #define SYS___SYSCTL 202
 #define UCRED_PRISON 0x30     /* cr_prison, as libjbc reads it */
@@ -1122,12 +1135,14 @@ struct game_call
 static int lists_netgetiflist(struct thread* td, void* uap);
 static int lists_ioctl(struct thread* td, void* uap);
 static int lists_sysctl(struct thread* td, void* uap);
+static int mcast_setsockopt(struct thread* td, void* uap);
 
 enum
 {
     GAME_NETGETIFLIST,
     GAME_IOCTL,
     GAME_SYSCTL,
+    GAME_SETSOCKOPT,
     GAME_CALLS
 };
 static struct game_call game_calls[GAME_CALLS];
@@ -1148,6 +1163,7 @@ static void game_calls_fill(void)
     game_call_set(GAME_NETGETIFLIST, SYS_NETGETIFLIST, 3, "netgetiflist", lists_netgetiflist);
     game_call_set(GAME_IOCTL, SYS_IOCTL, 3, "ioctl", lists_ioctl);
     game_call_set(GAME_SYSCTL, SYS___SYSCTL, 6, "sysctl", lists_sysctl);
+    game_call_set(GAME_SETSOCKOPT, SYS_SETSOCKOPT, 5, "setsockopt", mcast_setsockopt);
 }
 static void* prison0_addr;
 static volatile u_int game_calls_reported; /* bit per game_calls entry */
@@ -1269,6 +1285,262 @@ static int lists_sysctl(struct thread* td, void* uap)
     return error;
 }
 
+/* Multicast. The system sends a datagram to a multicast group through the
+   LAN interface, unless the socket names another (IP_MULTICAST_IF). For a
+   game's datagram to a group, mcast_send also sends it through the same
+   socket, so from the same port, to the relay address (mcast.h): routed
+   to the tun interface, it reaches tun_output in the same thread, which
+   makes it the group's again, from the tun address, and the loader sends
+   it to every member as it sends broadcasts. A datagram that leaves
+   through the tun interface by itself gets no copy. A socket connected to
+   the group sends without an address and gets none either: udp_send
+   refuses an address on a connected socket.
+
+   The system delivers a datagram to a group only to the sockets that
+   joined the group on the interface it came in on. When a game joins,
+   leaves or filters a group on another interface, or on any (the system
+   then takes the LAN's), mcast_setsockopt does the same on the tun
+   interface, with kern_setsockopt and the value in kernel memory; the
+   game gets the answer of its own call. Memberships belong to an
+   interface, as on any system: a tun interface created after the game
+   joined (daemon started later, or again) has none until it joins again.
+
+   Only for the processes of games, those of the interface lists; each
+   outcome is reported once per daemon start. */
+#include "mcast.h"
+#include <sys/syscallsubr.h>
+
+#define MCAST_SLOTS 16 /* games' threads sending to groups at the same time */
+
+_Static_assert(IP_ADD_MEMBERSHIP == MC_IP_ADD_MEMBERSHIP && IP_DROP_MEMBERSHIP == MC_IP_DROP_MEMBERSHIP
+                   && IP_ADD_SOURCE_MEMBERSHIP == MC_IP_ADD_SOURCE_MEMBERSHIP
+                   && IP_DROP_SOURCE_MEMBERSHIP == MC_IP_DROP_SOURCE_MEMBERSHIP && IP_BLOCK_SOURCE == MC_IP_BLOCK_SOURCE
+                   && IP_UNBLOCK_SOURCE == MC_IP_UNBLOCK_SOURCE && IP_MSFILTER == MC_IP_MSFILTER
+                   && MCAST_JOIN_GROUP == MC_MCAST_JOIN_GROUP && MCAST_LEAVE_GROUP == MC_MCAST_LEAVE_GROUP
+                   && MCAST_JOIN_SOURCE_GROUP == MC_MCAST_JOIN_SOURCE_GROUP
+                   && MCAST_LEAVE_SOURCE_GROUP == MC_MCAST_LEAVE_SOURCE_GROUP
+                   && MCAST_BLOCK_SOURCE == MC_MCAST_BLOCK_SOURCE && MCAST_UNBLOCK_SOURCE == MC_MCAST_UNBLOCK_SOURCE,
+               "membership options");
+_Static_assert(sizeof(struct ip_mreq) == MC_IP_MREQ_SIZE
+                   && offsetof(struct ip_mreq, imr_interface) == MC_IP_MREQ_IFACE,
+               "struct ip_mreq");
+_Static_assert(sizeof(struct ip_mreq_source) == MC_IP_MREQ_SOURCE_SIZE
+                   && offsetof(struct ip_mreq_source, imr_interface) == MC_IP_MREQ_SOURCE_IFACE,
+               "struct ip_mreq_source");
+_Static_assert(sizeof(struct group_req) == MC_GROUP_REQ_SIZE && offsetof(struct group_req, gr_interface) == 0,
+               "struct group_req");
+_Static_assert(sizeof(struct group_source_req) == MC_GROUP_SOURCE_REQ_SIZE
+                   && offsetof(struct group_source_req, gsr_interface) == 0,
+               "struct group_source_req");
+_Static_assert(sizeof(struct __msfilterreq) == MC_MSFILTERREQ_SIZE
+                   && offsetof(struct __msfilterreq, msfr_ifindex) == 0,
+               "struct __msfilterreq");
+_Static_assert(offsetof(struct ifnet, if_index) == 0x70, "if_index, where Sony's ifnet has it");
+
+/* Set by game_calls_hook: prison0_addr was found where prison0 lies. */
+static int prison0_trusted;
+
+static int game_thread(struct thread* td)
+{
+    return prison0_trusted && td_prison(td) != prison0_addr;
+}
+
+enum
+{
+    MCAST_REPORT_COPIED,
+    MCAST_REPORT_ON_TUN,
+    MCAST_REPORT_COPY_FAILED,
+    MCAST_REPORT_NO_RELAY,
+    MCAST_REPORT_BUSY,
+    MCAST_REPORT_MIRRORED,
+    MCAST_REPORT_MIRROR_FAILED,
+};
+static volatile u_int mcast_reported;
+
+static int mcast_first_report(int what)
+{
+    if(mcast_reported & (1u << what))
+        return 0;
+    atomic_set_int(&mcast_reported, 1u << what);
+    return 1;
+}
+
+static uint64_t td_authid(struct thread* td)
+{
+    return *(uint64_t*)((char*)td->td_ucred + 0x58);
+}
+
+/* A game's datagram to a group on its way out, as tun_output sees it in
+   the sending thread. Only that thread reads or writes a slot it holds. */
+enum
+{
+    MCAST_ORIGINAL = 1, /* the game's datagram: does it leave through tun? */
+    MCAST_COPY,         /* the copy to the relay: make it the group's */
+};
+struct mcast_out
+{
+    struct thread* volatile td; /* the sending thread, NULL when free */
+    uint32_t group, relay, src;
+    int stage, seen;
+};
+static struct mcast_out mcast_outs[MCAST_SLOTS];
+static volatile u_int mcast_outs_used;
+
+static struct mcast_out* mcast_out_claim(struct thread* td)
+{
+    for(int i = 0; i < MCAST_SLOTS; i++)
+        if(atomic_cmpset_ptr((volatile uintptr_t*)&mcast_outs[i].td, 0, (uintptr_t)td))
+        {
+            atomic_add_int(&mcast_outs_used, 1);
+            return &mcast_outs[i];
+        }
+    return NULL;
+}
+
+static void mcast_out_release(struct mcast_out* o)
+{
+    atomic_subtract_int(&mcast_outs_used, 1);
+    atomic_store_rel_ptr((volatile uintptr_t*)&o->td, 0);
+}
+
+/* Sends the copy (m, control) of a datagram to sin's group, to the relay;
+   udp_send consumes both. */
+static void mcast_send_copy(struct socket* so, int flags, struct mbuf* m, const struct sockaddr_in* sin,
+                            struct mbuf* control, struct thread* td, struct mcast_out* o)
+{
+    struct sockaddr_in to = *sin;
+    to.sin_addr.s_addr = o->relay;
+    o->stage = MCAST_COPY;
+    int error = old_udp_send(so, flags, m, (struct sockaddr*)&to, control, td);
+    char group[IP4_TEXT_SIZE];
+    ip4_format(o->group, group);
+    if(error && mcast_first_report(MCAST_REPORT_COPY_FAILED))
+        printf("[tun] games: multicast to %s not copied to the tun network: %d\n", group, error);
+    if(!error && mcast_first_report(MCAST_REPORT_COPIED))
+        printf("[tun] games: multicast to %s of authid 0x%llx copied to the tun network\n", group,
+               (unsigned long long)td_authid(td));
+}
+
+/* new_udp_send, for a datagram to a group. Returns what the game's own
+   send returned. */
+static int mcast_send(struct socket* so, int flags, struct mbuf* m, struct sockaddr_in* sin, struct mbuf* control,
+                      struct thread* td)
+{
+    uint32_t mask = 0, src = game_thread(td) ? tun_ipv4(&mask) : 0;
+    uint32_t relay = src && mask ? mcast_relay_addr(src, mask) : 0;
+    struct mcast_out* o = relay ? mcast_out_claim(td) : NULL;
+    if(!o)
+    {
+        if(src && mcast_first_report(relay ? MCAST_REPORT_BUSY : MCAST_REPORT_NO_RELAY))
+            printf("[tun] games: multicast not copied to the tun network: %s\n",
+                   relay ? "too many senders at once" : "tun network without a relay address");
+        return old_udp_send(so, flags, m, (struct sockaddr*)sin, control, td);
+    }
+    o->group = sin->sin_addr.s_addr;
+    o->relay = relay;
+    o->src = src;
+    o->seen = 0;
+    o->stage = MCAST_ORIGINAL;
+    /* udp_send consumes the datagram: the copy is taken first. */
+    struct mbuf* copy = m ? m_dup(m, M_WAITOK) : NULL;
+    struct mbuf* control_copy = control ? m_dup(control, M_WAITOK) : NULL;
+    int rv = old_udp_send(so, flags, m, (struct sockaddr*)sin, control, td);
+    if(o->seen && mcast_first_report(MCAST_REPORT_ON_TUN))
+        printf("[tun] games: multicast of authid 0x%llx sent through the tun interface itself\n",
+               (unsigned long long)td_authid(td));
+    if(!o->seen && copy && (control_copy || !control))
+        mcast_send_copy(so, flags, copy, sin, control_copy, td, o);
+    else
+    {
+        if(copy)
+            m_freem(copy);
+        if(control_copy)
+            m_freem(control_copy);
+    }
+    mcast_out_release(o);
+    return rv;
+}
+
+/* tun_output, for each packet before it goes to the loader. */
+static void mcast_on_output(unsigned char* pkt, size_t len)
+{
+    if(!mcast_outs_used || len < MC_IP_HEADER)
+        return;
+    struct thread* td = curthread;
+    for(int i = 0; i < MCAST_SLOTS; i++)
+    {
+        struct mcast_out* o = &mcast_outs[i];
+        if(o->td != td)
+            continue;
+        uint32_t dst = lv_get32(pkt + MC_IP_SRC + 4);
+        if(o->stage == MCAST_ORIGINAL && dst == o->group)
+            o->seen = 1;
+        if(o->stage == MCAST_COPY && dst == o->relay)
+            mcast_retarget(pkt, len, o->src, o->group);
+        return;
+    }
+}
+
+/* The index of the tun interface that has the IPv4 address addr, 0 if
+   none. Same walk as tun_ipv4. */
+static uint32_t tun_index(uint32_t addr)
+{
+    for(int i = 0; i < 10; i++)
+    {
+        struct ifnet* iface = acquire_iface_reader(i);
+        if(!iface)
+            continue;
+        uint32_t index = 0;
+        mtx_lock(&IF_ADDR_MTX(*iface));
+        for(struct ifaddr* ia = TAILQ_FIRST(&iface->if_addrhead); ia && !index; ia = IFA_NEXT(ia))
+            if(ia->ifa_addr && ia->ifa_addr->sa_family == AF_INET
+               && ((struct sockaddr_in*)ia->ifa_addr)->sin_addr.s_addr == addr)
+                index = iface->if_index;
+        mtx_unlock(&IF_ADDR_MTX(*iface));
+        release_iface_reader(i);
+        if(index)
+            return index;
+    }
+    return 0;
+}
+
+/* The system call's arguments, one 8-byte slot each. */
+struct mcast_setsockopt_args
+{
+    uint64_t s, level, name, val, valsize;
+};
+
+/* After a game's setsockopt that succeeded: the same on the tun
+   interface. A join that tun has already (EADDRINUSE) and a leave of a
+   group it never joined (EADDRNOTAVAIL) are expected. */
+static void mcast_mirror(struct thread* td, const struct mcast_setsockopt_args* a, const struct mcast_opt* o)
+{
+    unsigned char val[MC_OPT_MAX];
+    uint32_t mask, addr = tun_ipv4(&mask);
+    uint32_t index = addr && o->by_index ? tun_index(addr) : 0;
+    if(!addr || (o->by_index && !index) || !a->val || (uint32_t)a->valsize < o->size
+       || copyin((void*)a->val, val, o->size) || !mcast_on_tun(val, o, addr, index))
+        return;
+    int error = kern_setsockopt(td, (int)a->s, IPPROTO_IP, (int)a->name, val, UIO_SYSSPACE, o->size);
+    if(!error && mcast_first_report(MCAST_REPORT_MIRRORED))
+        printf("[tun] games: multicast option %d of authid 0x%llx also set on the tun interface\n", (int)a->name,
+               (unsigned long long)td_authid(td));
+    if(error && error != EADDRINUSE && error != EADDRNOTAVAIL && mcast_first_report(MCAST_REPORT_MIRROR_FAILED))
+        printf("[tun] games: multicast option %d not set on the tun interface: %d\n", (int)a->name, error);
+}
+
+/* Every setsockopt comes through here: level and option are tested
+   first. */
+static int mcast_setsockopt(struct thread* td, void* uap)
+{
+    int error = game_calls[GAME_SETSOCKOPT].old(td, uap);
+    const struct mcast_setsockopt_args* a = uap;
+    struct mcast_opt o;
+    if(!error && (uint32_t)a->level == IPPROTO_IP && mcast_membership_opt((int)a->name, &o) && game_thread(td))
+        mcast_mirror(td, a, &o);
+    return error;
+}
+
 /* After netctl_hook, which finds sysent. */
 static void game_calls_hook(void)
 {
@@ -1279,6 +1551,7 @@ static void game_calls_hook(void)
         game_calls_fill();
         prison0_addr = td_prison(curthread);
         int ok = sysent_table && (char*)prison0_addr >= (char*)kernel_base && (char*)prison0_addr < kernel_image_end;
+        prison0_trusted = ok;
         for(int i = 0; i < GAME_CALLS; i++)
         {
             struct sysent_entry* e = ok ? sysent_table + game_calls[i].num : NULL;
@@ -1298,6 +1571,8 @@ static void game_calls_hook(void)
         kernel_store_ptr(&c->entry->call, c->wrapper);
         installed = 1;
     }
+    if(installed)
+        mcast_reported = 0;
     if(installed)
         printf("[tun] games: system call hooks installed\n");
 }
@@ -1336,6 +1611,16 @@ static void game_calls_hook(void)
 }
 
 static void game_calls_unhook_if_last(void)
+{
+}
+
+static int mcast_send(struct socket* so, int flags, struct mbuf* m, struct sockaddr_in* sin, struct mbuf* control,
+                      struct thread* td)
+{
+    return old_udp_send(so, flags, m, (struct sockaddr*)sin, control, td);
+}
+
+static void mcast_on_output(unsigned char* pkt, size_t len)
 {
 }
 #endif

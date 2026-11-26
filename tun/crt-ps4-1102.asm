@@ -71,6 +71,7 @@ KERNEL_JUMP m_copydata, 0x26c8a0
 KERNEL_JUMP sopoll, 0x269170
 KERNEL_JUMP copyin, 0x2de000
 KERNEL_JUMP m_dup, 0x26c950
+KERNEL_JUMP kern_setsockopt, 0x24ad0
 
 KERNEL_ADDR get_M_TEMP, 0x15415b0
 
