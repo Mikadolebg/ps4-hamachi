@@ -7,6 +7,7 @@
 #include <string.h>
 #include "tun_wait.h"
 #include "capture.h"
+#include "arp_hold.h"
 
 #ifdef DEBUG_PRINTS
 #define dbg_printf printf
@@ -101,7 +102,7 @@ static int tuntap_fakepkt_sz;
 
 int tuntap_has_fake_pkt()
 {
-    return tuntap_fakepkt_sz;
+    return tuntap_fakepkt_sz || arp_hold_ready();
 }
 
 ssize_t tuntap_read(int fd, char* buf, size_t cnt)
@@ -116,6 +117,14 @@ ssize_t tuntap_read(int fd, char* buf, size_t cnt)
             buf[i] = tuntap_fakepkt[i];
         tuntap_fakepkt_sz = 0;
         return sz;
+    }
+    in_addr_t held_dst;
+    char held_mac[6];
+    size_t held = cnt > 14 ? arp_hold_take(buf + 14, cnt - 14, &held_dst) : 0;
+    if(held && get_mac_for_ip(held_dst, held_mac))
+    {
+        ethernet_header(buf, held_mac, macaddr, 0x0800);
+        return held + 14;
     }
     ssize_t ans = read(fd, buf, cnt);
     if(ans <= 0)
@@ -138,6 +147,7 @@ ssize_t tuntap_read(int fd, char* buf, size_t cnt)
             dbg_printf("[tuntap] %d < 42\n", ans);
             goto skip_packet;
         }
+        arp_hold_put(dst, buf, ans);
         ethernet_header(buf, BROADCAST, macaddr, 0x0806);
         arp_request(buf+14, 1, macaddr, UNKNOWN, src, dst);
         return 42;
@@ -208,6 +218,8 @@ ssize_t tuntap_write(int fd, const char* buf, size_t cnt)
             return cnt; // drop
         }
         set_mac_for_ip(*(const in_addr_t*)(buf + 28), buf + 22);
+        if(arp_hold_resolved(*(const in_addr_t*)(buf + 28)))
+            ldr_wake_epoll();
         if(buf[21] == 1 && *(in_addr_t*)(buf + 38) == ipaddr) // arp request
         {
             dbg_printf("[tuntap] injecting arp response\n");
