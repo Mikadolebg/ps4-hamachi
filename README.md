@@ -11,6 +11,15 @@ Non-free assets used:
 * [Linux client](https://vpn.net/linux) binary
 * [Hamachi icon](https://vpn.net/Content/Images/hamachi-small.png)
 
+## Screenshots
+
+![Networks and their members, in every connection state](docs/screenshots/overview.png)
+
+<p>
+  <img src="docs/screenshots/network-menu.png" alt="Menu of a network" width="49%">
+  <img src="docs/screenshots/join-network.png" alt="Joining a network" width="49%">
+</p>
+
 ## Supported firmwares
 
 93 firmware versions from 1.05 to 14.02. Each one has a kernel driver built from the kernel offsets of that firmware (`tun/crt-ps4-*.asm`, recovered statically from the kernel binaries; 7.50 and 7.51 use the one of 7.55). On any other version, the app stops before it touches the kernel.
