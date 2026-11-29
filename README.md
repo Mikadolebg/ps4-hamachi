@@ -4,6 +4,9 @@
 
 This is a port of LogMeIn Hamachi virtual LAN client to the PS4. It is done by wrapping the linux binary.
 
+> [!NOTE]
+> This is a beta. Hamachi works on the PS4 and LAN games can be played over it, but its stability still needs work: the version stays below 1.0 until then.
+
 Non-free assets used:
 * [Linux client](https://vpn.net/linux) binary
 * [Hamachi icon](https://vpn.net/Content/Images/hamachi-small.png)
