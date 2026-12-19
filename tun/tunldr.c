@@ -89,9 +89,12 @@ asm("blob_1250:\n.incbin \"blob-ps4-1250.bin\"\nblob_1250_end:");
 asm("blob_1252:\n.incbin \"blob-ps4-1252.bin\"\nblob_1252_end:");
 asm("blob_1300:\n.incbin \"blob-ps4-1300.bin\"\nblob_1300_end:");
 asm("blob_1302:\n.incbin \"blob-ps4-1302.bin\"\nblob_1302_end:");
+asm("blob_1304:\n.incbin \"blob-ps4-1304.bin\"\nblob_1304_end:");
+asm("blob_1350:\n.incbin \"blob-ps4-1350.bin\"\nblob_1350_end:");
 asm("blob_1352:\n.incbin \"blob-ps4-1352.bin\"\nblob_1352_end:");
 asm("blob_1400:\n.incbin \"blob-ps4-1400.bin\"\nblob_1400_end:");
 asm("blob_1402:\n.incbin \"blob-ps4-1402.bin\"\nblob_1402_end:");
+asm("blob_1404:\n.incbin \"blob-ps4-1404.bin\"\nblob_1404_end:");
 
 extern char blob_105[];
 extern char blob_105_end[];
@@ -269,12 +272,18 @@ extern char blob_1300[];
 extern char blob_1300_end[];
 extern char blob_1302[];
 extern char blob_1302_end[];
+extern char blob_1304[];
+extern char blob_1304_end[];
+extern char blob_1350[];
+extern char blob_1350_end[];
 extern char blob_1352[];
 extern char blob_1352_end[];
 extern char blob_1400[];
 extern char blob_1400_end[];
 extern char blob_1402[];
 extern char blob_1402_end[];
+extern char blob_1404[];
+extern char blob_1404_end[];
 
 /* get_syscall and load_start_module run in kernel mode (see load_tun_tsr). */
 #define KEXEC_TEXT __attribute__((section("tun_kexec")))
@@ -1134,6 +1143,24 @@ KEXEC_TEXT static void load_start_module(void* td, struct uap* uap)
         blob = blob_1302;
         blob_end = blob_1302_end;
     }
+    else if(uap->arg == 0x1304)
+    {
+        // 13.04 offsets
+        kernel_map = *(unsigned long long*)(kernel_base + 0x22d1d50);
+        kmem_alloc = (void*)(kernel_base + 0x465a50);
+        copyin = (void*)(kernel_base + 0x2bd6e0);
+        blob = blob_1304;
+        blob_end = blob_1304_end;
+    }
+    else if(uap->arg == 0x1350)
+    {
+        // 13.50 offsets
+        kernel_map = *(unsigned long long*)(kernel_base + 0x22d1d50);
+        kmem_alloc = (void*)(kernel_base + 0x465e90);
+        copyin = (void*)(kernel_base + 0x2bd6f0);
+        blob = blob_1350;
+        blob_end = blob_1350_end;
+    }
     else if(uap->arg == 0x1352)
     {
         // 13.52 offsets
@@ -1160,6 +1187,15 @@ KEXEC_TEXT static void load_start_module(void* td, struct uap* uap)
         copyin = (void*)(kernel_base + 0x2bdd40);
         blob = blob_1402;
         blob_end = blob_1402_end;
+    }
+    else if(uap->arg == 0x1404)
+    {
+        // 14.04 offsets
+        kernel_map = *(unsigned long long*)(kernel_base + 0x22d1d50);
+        kmem_alloc = (void*)(kernel_base + 0x466890);
+        copyin = (void*)(kernel_base + 0x2bdcb0);
+        blob = blob_1404;
+        blob_end = blob_1404_end;
     }
     else
         return;

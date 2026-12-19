@@ -22,7 +22,7 @@ Non-free assets used:
 
 ## Supported firmwares
 
-93 firmware versions from 1.05 to 14.02. Each one has a kernel driver built from the kernel offsets of that firmware (`tun/crt-ps4-*.asm`, recovered statically from the kernel binaries; 7.50 and 7.51 use the one of 7.55). On any other version, the app stops before it touches the kernel.
+96 firmware versions from 1.05 to 14.04. Each one has a kernel driver built from the kernel offsets of that firmware (`tun/crt-ps4-*.asm`, recovered statically from the kernel binaries; 7.50 and 7.51 use the one of 7.55). On any other version, the app stops before it touches the kernel.
 
 ✅ tested on a console with this fork &emsp; ⬜ supported, not tested on a console yet
 
@@ -40,8 +40,8 @@ Non-free assets used:
 | 10.xx | ⬜&nbsp;10.00 &ensp; ⬜&nbsp;10.01 &ensp; ✅&nbsp;10.50 &ensp; ⬜&nbsp;10.70 &ensp; ⬜&nbsp;10.71 |
 | 11.xx | ⬜&nbsp;11.00 &ensp; ⬜&nbsp;11.02 &ensp; ⬜&nbsp;11.50 &ensp; ⬜&nbsp;11.52 |
 | 12.xx | ⬜&nbsp;12.00 &ensp; ⬜&nbsp;12.02 &ensp; ⬜&nbsp;12.50 &ensp; ⬜&nbsp;12.52 |
-| 13.xx | ⬜&nbsp;13.00 &ensp; ⬜&nbsp;13.02 &ensp; ⬜&nbsp;13.52 |
-| 14.xx | ✅&nbsp;14.00 &ensp; ⬜&nbsp;14.02 |
+| 13.xx | ⬜&nbsp;13.00 &ensp; ⬜&nbsp;13.02 &ensp; ⬜&nbsp;13.04 &ensp; ⬜&nbsp;13.50 &ensp; ⬜&nbsp;13.52 |
+| 14.xx | ✅&nbsp;14.00 &ensp; ⬜&nbsp;14.02 &ensp; ⬜&nbsp;14.04 |
 
 The firmwares marked ✅ work, but have only been tested briefly: long-term stability has not been tested yet on any firmware.
 
