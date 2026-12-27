@@ -93,12 +93,29 @@ static int cli_timeout_ms(void)
     return CLI_CHANGE_MS;
 }
 
+/* The engine looks for a UPnP router at each start, and only goes on with
+   its login once it has found one or given up: after 5000 ms, tested every
+   2 s, so 6 s for everyone without UPnP. Its request asks the routers to
+   answer within 1 s (MX: 1). It gives up at the first test instead. The
+   constant is in `add eax, 5000` (0x4aab56). */
+#define UPNP_SEARCH_LIMIT 0x4aab56
+#define UPNP_SEARCH_MS 1500
+
+static void shorten_upnp_search(void)
+{
+    static const unsigned char add_eax_5000[] = {0x05, 0x88, 0x13, 0x00, 0x00};
+    unsigned char* code = (unsigned char*)UPNP_SEARCH_LIMIT;
+    if(!memcmp(code, add_eax_5000, sizeof(add_eax_5000)))
+        *(int*)(code + 1) = UPNP_SEARCH_MS;
+}
+
 void impl___libc_start_main(int(*main)(int, const char**), int _1, void* _2, void(*init)(void), void(*fini)(void), void(*rtld_fini)(void), void* stack_end)
 {
     is_main_thread = 1;
     reset_pipe_state();
     report_engine_threads("engine start");
     cli_deadline = ldr_monotonic_ms() + cli_timeout_ms();
+    shorten_upnp_search();
     init();
     impl_exit(main(my_argc, my_argv));
 }
