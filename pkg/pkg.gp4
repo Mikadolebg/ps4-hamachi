@@ -24,11 +24,20 @@
     <file targ_path="hamachid" orig_path="../blobs/hamachid" />
     <file targ_path="cpp.elf" orig_path="../blobs/cpp.elf" />
     <file targ_path="font.ttf" orig_path="font.ttf" />
+    <file targ_path="fonts/Caladea-Bold.ttf" orig_path="fonts/Caladea-Bold.ttf" />
+    <file targ_path="fonts/Caladea-Regular.ttf" orig_path="fonts/Caladea-Regular.ttf" />
+    <file targ_path="fonts/DejaVuSansMono-Bold.ttf" orig_path="fonts/DejaVuSansMono-Bold.ttf" />
+    <file targ_path="fonts/DejaVuSansMono.ttf" orig_path="fonts/DejaVuSansMono.ttf" />
+    <file targ_path="fonts/LICENSES.txt" orig_path="fonts/LICENSES.txt" />
+    <file targ_path="fonts/LiberationSans-Bold.ttf" orig_path="fonts/LiberationSans-Bold.ttf" />
+    <file targ_path="fonts/Rubik-Bold.ttf" orig_path="fonts/Rubik-Bold.ttf" />
+    <file targ_path="fonts/Rubik-Regular.ttf" orig_path="fonts/Rubik-Regular.ttf" />
   </files>
   <rootdir>
     <dir targ_name="sce_sys">
       <dir targ_name="about" />
     </dir>
     <dir targ_name="sce_module" />
+    <dir targ_name="fonts" />
   </rootdir>
 </psproject>

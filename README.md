@@ -55,3 +55,4 @@ Run `build\build.bat` on Windows (through WSL), or `build/build.sh` on Linux. Th
 * PS4 FreeBSD headers (`freebsd-headers/`): [jclass/ps4-linux-loader](https://github.com/jclass/ps4-linux-loader/tree/master/freebsd-headers), originally from [sleirsgoevy/ps4jb-payloads](https://github.com/sleirsgoevy/ps4jb-payloads)
 * Jailbreak library: [sleirsgoevy/ps4-libjbc](https://github.com/sleirsgoevy/ps4-libjbc)
 * Toolchain: [OpenOrbis PS4 Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain)
+* Fonts of the themes (`pkg/fonts/`): Caladea, DejaVu Sans Mono, Liberation Sans and Rubik, under the licenses of [LICENSES.txt](pkg/fonts/LICENSES.txt)
