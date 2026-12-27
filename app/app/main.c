@@ -88,19 +88,23 @@ char* concat3(const char* s1, const char* s2, const char* s3)
    stuck in the kernel): only a console restart removes it. */
 #define DAEMON_STUCK 3
 static const char daemon_stuck_msg[] =
-    "The previous Hamachi daemon is stuck and cannot be stopped.\n\n"
+    "Hamachi is stuck and cannot be stopped\n\n"
     "Restart the PS4, then open Hamachi again.";
 
 /* The kernel driver of an update only replaces the running one at the next
    boot: until then the driver of the previous version runs, and its daemon
    may still be running in the background. */
 static const char driver_outdated_msg[] =
-    "Hamachi was updated, but the PS4 still runs the previous version.\n\n"
-    "Restart the PS4, then open Hamachi again.";
+    "Restart the PS4 to finish the update\n\n"
+    "Hamachi was updated, but the PS4 runs the previous version until it restarts.";
 
 static const char login_failed_msg[] =
-    "Could not log in.\n\n"
-    "The Hamachi engine kept failing to reach its servers. Check the network, then restart the app.";
+    "Could not log in\n\n"
+    "Hamachi could not reach its servers. Check the network, then open the app again.";
+
+static const char start_failed_msg[] =
+    "Hamachi could not start\n\n"
+    "Press the PS button and close the app, then open it again.";
 
 /* Daemon start for Restart, and for Stop then Start, same sequence as
    at app startup: load the tun driver, launch the daemon, wait for its
@@ -112,7 +116,7 @@ static const char* bringup_daemon(void)
     if(d_st == DAEMON_STUCK)
         return daemon_stuck_msg;
     if(d_st > 0)
-        return "Could not restart the daemon.\n\nPress OK and relaunch Hamachi from the PS menu.";
+        return start_failed_msg;
     if(wait_logged_in())
         return NULL;
     return login_failed_msg;
@@ -129,7 +133,7 @@ static void restart_daemon(int wait_for_x)
         /* The process survived SIGTERM and SIGKILL. Its overlay is still
            mounted, so nothing may be launched over it. */
         trace_log("gui: daemon stop failed, process still present");
-        gui_show_error_dialog("The daemon did not stop (it is still running).\n\nPress the PS button and close this app, then try again. Restart the PS4 if it persists.");
+        gui_show_error_dialog("Hamachi did not stop\n\nPress the PS button and close the app, then try again. Restart the PS4 if it happens again.");
         return;
     }
     sceKernelUsleep(500000);
@@ -213,13 +217,13 @@ static void run_safe_mode(void)
 {
     int tun = 0, ovl = 0, dpid = 0, alive = 0;
     diag_probe(&tun, &ovl, &dpid, &alive);
-    char logtail[1400];
+    char logtail[450]; /* the last lines, in letters that stay readable */
     read_log_tail(logtail, sizeof(logtail));
     static char buf[2048 + sizeof(logtail)];
     int ver = get_fw_version() >> 16;
     snprintf(buf, sizeof(buf),
-             "Safe mode: nothing is loaded or started.\n\n"
-             "To exit: delete /user/home/hamachi/safemode via FTP.\n\n"
+             "Safe mode: nothing is loaded or started\n\n"
+             "To exit: delete /user/home/hamachi/safemode via FTP.\n"
              "Firmware: %x.%02x\n"
              "/dev/tun: %s\n"
              "Overlay: %s\n"
@@ -257,7 +261,7 @@ void check_is_sw_version_supported(void)
             return;
     char errormsg[1024];
     int len = snprintf(errormsg, sizeof(errormsg),
-                       "Your firmware version (%x.%02x) is not supported.\n\nSupported versions:", ver >> 8, ver & 255);
+                       "Your firmware version (%x.%02x) is not supported\n\nSupported versions:", ver >> 8, ver & 255);
     for(size_t i = 0; i < n && len > 0 && len < (int)sizeof(errormsg); i++)
         len += snprintf(errormsg + len, sizeof(errormsg) - len, "%s%x.%02x", i % 12 ? ", " : "\n",
                         supported_fw[i] >> 8, supported_fw[i] & 255);
@@ -359,7 +363,7 @@ int main(int argc, const char** argv)
     if(jailbreak())
     {
         gui_init();
-        gui_show_error_screen("Privilege escalation failed."); //noreturn
+        gui_show_error_screen("Privilege escalation failed\n\nRun the jailbreak again, then open Hamachi."); //noreturn
     }
     struct stat safe_st;
     if(!stat("/user/home/hamachi/safemode", &safe_st))
@@ -382,7 +386,7 @@ int main(int argc, const char** argv)
     if(d_st > 0)
     {
         trace_log("gui: could not start the daemon");
-        gui_show_error_screen(d_st == DAEMON_STUCK ? daemon_stuck_msg : "Could not start daemon."); //noreturn
+        gui_show_error_screen(d_st == DAEMON_STUCK ? daemon_stuck_msg : start_failed_msg); //noreturn
     }
     void* buf = 0;
     size_t sz = 0;
