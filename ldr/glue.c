@@ -484,6 +484,13 @@ FILE* impl_fopen64(const char* path, const char* mode)
     if(!ans)
         return 0;
     void* handle = resource_alloc(sizeof(FILE*), res_file);
+    if(!handle)
+    {
+        if(ans != log_handle)
+            fclose(ans);
+        errno = ENOMEM;
+        return 0;
+    }
     *(FILE**)handle = ans;
     return handle;
 }
@@ -1512,7 +1519,8 @@ char* impl_strdup(const char* s)
 {
     size_t l = strlen(s);
     char* ans = resource_alloc(l+1, res_memory);
-    strncpy(ans, s, l+1);
+    if(ans)
+        memcpy(ans, s, l+1);
     return ans;
 }
 

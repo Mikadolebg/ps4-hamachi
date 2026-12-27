@@ -16,7 +16,13 @@ void popen_write(const void* buf, size_t sz)
     while(popen_sz + sz > new_cap)
         new_cap *= 2;
     if(new_cap > popen_cap)
-        popen_data = realloc(popen_data, popen_cap = new_cap);
+    {
+        void* grown = realloc(popen_data, new_cap);
+        if(!grown)
+            return; /* this piece of the output is lost */
+        popen_data = grown;
+        popen_cap = new_cap;
+    }
     memcpy((char*)popen_data + popen_sz, buf, sz);
     popen_sz += sz;
 }
