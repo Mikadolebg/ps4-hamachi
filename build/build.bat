@@ -32,6 +32,6 @@ if errorlevel 1 (
 )
 
 echo.
-echo [build.bat] Build OK: %~dp0..\pkg\IV0000-BREW00179_00-LOGMEINHAMACHI00.pkg
+echo [build.bat] Build OK: %~dp0..\pkg\Hamachi.pkg
 pause
 endlocal

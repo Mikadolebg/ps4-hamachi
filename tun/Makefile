@@ -20,8 +20,10 @@ blob.elf: main.c crt.o
 blob.bin: blob.elf
 	objcopy blob.elf --only-section .text --only-section .data --only-section .bss --only-section .rodata -O binary blob.bin
 
+# -mgeneral-regs-only: the kernel does not save the FPU and SSE registers
+# around its own code, they still hold the interrupted program's values.
 blob-ps4-%.elf: main.c tun_ioctl.h crt-ps4-%.o
-	gcc -DPS4 -D_KERNEL -DFIRMWARE=$* -isystem ../freebsd-headers -nostdinc -nostdlib -static crt-ps4-$*.o main.c -o blob-ps4-$*.elf -ffreestanding -fPIE -mno-red-zone -g
+	gcc -DPS4 -D_KERNEL -DFIRMWARE=$* -isystem ../freebsd-headers -nostdinc -nostdlib -static crt-ps4-$*.o main.c -o blob-ps4-$*.elf -ffreestanding -fPIE -mno-red-zone -mgeneral-regs-only -g
 
 # Included by main.c.
 $(foreach fw,$(FIRMWARES),blob-ps4-$(fw).elf): netctl_ip.h

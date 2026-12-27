@@ -24,7 +24,10 @@ STORE_DRVS="$TOOLCHAIN/nix-store.drvs"   # what the saved toolchain was made for
 CACHE="${PS4HAMACHI_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/ps4-hamachi}"
 NIXPKGS="$CACHE/nixpkgs-$NIXPKGS_REV"
 WORK="$CACHE/work/$(printf '%s' "$ROOT" | sha256sum | cut -c1-12)"
+# The package under its content ID, as PkgTool names it, and the name it is
+# given in pkg/.
 PKG=IV0000-BREW00179_00-LOGMEINHAMACHI00.pkg
+NAME=Hamachi.pkg
 
 die()
 {
@@ -169,8 +172,8 @@ build()
     rm -f "$WORK"/pkg/*.pkg # PkgTool fails on a stale package
     EXTRA_CFLAGS="$extra_cflags" nix_shell "make -j$(nproc)"
     cp -f "$WORK/app/eboot.bin" "$ROOT/app/eboot.bin"
-    cp -f "$WORK/pkg/$PKG" "$ROOT/pkg/$PKG"
-    echo "== OK: $ROOT/pkg/$PKG"
+    cp -f "$WORK/pkg/$PKG" "$ROOT/pkg/$NAME"
+    echo "== OK: $ROOT/pkg/$NAME"
 }
 
 # The derivations the build environment is made of: build/shell.nix, plus

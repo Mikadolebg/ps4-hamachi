@@ -15,7 +15,7 @@ Linux or WSL:
 build/build.sh
 ```
 
-Result: `pkg/IV0000-BREW00179_00-LOGMEINHAMACHI00.pkg` (and
+Result: `pkg/Hamachi.pkg` (and
 `app/eboot.bin`). Each copy of the project builds its own sources.
 
 Options:
