@@ -927,7 +927,12 @@ void linux_addr_to_bsd_addr(const struct linux_sockaddr* addr, union bsd_addr* b
 {
     if(addr->sa_family == AF_INET)
     {
+        /* The rest zeroed: the kernel keeps an interface's address as it
+           gets it, and bind() compares all 16 bytes of it with the address
+           a program asks for (ifa_ifwithaddr). */
         struct linux_sockaddr_in* addr_in = (void*)addr;
+        memset(&bsd_addr->addr_in, 0, sizeof(bsd_addr->addr_in));
+        bsd_addr->addr_in.sin_len = sizeof(bsd_addr->addr_in);
         bsd_addr->addr_in.sin_family = AF_INET;
         bsd_addr->addr_in.sin_addr.s_addr = addr_in->sin_addr.s_addr;
         bsd_addr->addr_in.sin_port = addr_in->sin_port;
@@ -936,6 +941,8 @@ void linux_addr_to_bsd_addr(const struct linux_sockaddr* addr, union bsd_addr* b
     else if(addr->sa_family == 10)
     {
         struct linux_sockaddr_in6* addr_in6 = (void*)addr;
+        memset(&bsd_addr->addr_in6, 0, sizeof(bsd_addr->addr_in6));
+        bsd_addr->addr_in6.sin6_len = sizeof(bsd_addr->addr_in6);
         bsd_addr->addr_in6.sin6_family = AF_INET6;
         bsd_addr->addr_in6.sin6_port = addr_in6->sin6_port;
         memcpy(&bsd_addr->addr_in6.sin6_addr, &addr_in6->sin6_addr, 16);
@@ -1107,9 +1114,17 @@ int impl_ioctl(int fd, int cmd, void* data)
     }
     else if(cmd == 35094 /*SIOCSIFADDR*/ || cmd == 35100 /*SIOCSIFNETMASK*/ || cmd == 35098 /*SIOCSIFBRDADDR*/)
     {
+        /* An ifreq holds an IPv4 address; the engine's IPv6 requests have
+           another layout. */
+        if(r->ifr_ifru.ifru_addr.sa_family != AF_INET)
+        {
+            errno = linux_errno(EAFNOSUPPORT);
+            return -1;
+        }
         int tun_idx = 0;
         ioctl(tun_fd, TUN_IOC_GET_INDEX, &tun_idx);
         struct ifreq ifr;
+        memset(&ifr, 0, sizeof(ifr));
         sprintf(ifr.ifr_name, "tun%d", tun_idx);
         //ifr.ifr_addr = r->ifr_ifru.ifru_addr;
         socklen_t l;
@@ -1140,7 +1155,11 @@ int impl_ioctl(int fd, int cmd, void* data)
         dbg_printf("ans = %d, errno = %d\n", ans, errno);
         return linux_result(ans);
     }
-    abort();
+    /* Bridges, routes, IPv6 addresses: the engine reports the failure and
+       goes on without. */
+    dbg_printf("unknown ioctl\n");
+    errno = ENOTTY;
+    return -1;
 }
 
 int impl_accept(int sock, struct linux_sockaddr* addr, socklen_t* l)
