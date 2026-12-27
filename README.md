@@ -19,6 +19,10 @@ Non-free assets used:
   <img src="docs/screenshots/join-network.png" alt="Joining a network" width="49%">
 </p>
 
+L2 and R2 go through the 15 themes. The right stick, up or down, changes the text size. Both choices are kept.
+
+![The network screen in each theme](docs/screenshots/themes.jpg)
+
 ## Supported firmwares
 
 96 firmware versions from 1.05 to 14.04. Each one has a kernel driver built from the kernel offsets of that firmware (`tun/crt-ps4-*.asm`, recovered statically from the kernel binaries; 7.50 and 7.51 use the one of 7.55). On any other version, the app stops before it touches the kernel.
