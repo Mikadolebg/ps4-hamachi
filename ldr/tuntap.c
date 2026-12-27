@@ -8,6 +8,7 @@
 #include "tun_wait.h"
 #include "capture.h"
 #include "arp_hold.h"
+#include "arp_reply.h"
 #include "linux_net.h"
 
 #ifdef DEBUG_PRINTS
@@ -98,26 +99,18 @@ int is_arp(const char* pkt)
 #define BROADCAST "\xff\xff\xff\xff\xff\xff"
 #define UNKNOWN "\0\0\0\0\0\0"
 
-static char tuntap_fakepkt[65536];
-static int tuntap_fakepkt_sz;
-
 int tuntap_has_fake_pkt()
 {
-    return tuntap_fakepkt_sz || arp_hold_ready();
+    return arp_reply_ready() || arp_hold_ready();
 }
 
 ssize_t tuntap_read(int fd, char* buf, size_t cnt)
 {
-    if(tuntap_fakepkt_sz)
+    size_t reply = arp_reply_take(buf, cnt);
+    if(reply)
     {
         dbg_printf("[tuntap] injecting fake packet\n");
-        int sz = tuntap_fakepkt_sz;
-        if(sz > cnt)
-            sz = cnt;
-        for(int i = 0; i < sz; i++)
-            buf[i] = tuntap_fakepkt[i];
-        tuntap_fakepkt_sz = 0;
-        return sz;
+        return reply;
     }
     in_addr_t held_dst;
     char held_mac[6];
@@ -227,9 +220,10 @@ ssize_t tuntap_write(int fd, const char* buf, size_t cnt)
         if(buf[21] == 1 && *(in_addr_t*)(buf + 38) == ipaddr) // arp request
         {
             dbg_printf("[tuntap] injecting arp response\n");
-            ethernet_header(tuntap_fakepkt, buf+6, macaddr, 0x0806);
-            arp_request(tuntap_fakepkt+14, 2, macaddr, buf+6, ipaddr, *(in_addr_t*)(buf + 28));
-            tuntap_fakepkt_sz = 42;
+            char frame[ARP_FRAME];
+            ethernet_header(frame, buf+6, macaddr, 0x0806);
+            arp_request(frame+14, 2, macaddr, buf+6, ipaddr, *(in_addr_t*)(buf + 28));
+            arp_reply_put(frame);
             ldr_wake_epoll();
         }
         return cnt; // eaten
