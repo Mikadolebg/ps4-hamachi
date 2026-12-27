@@ -89,6 +89,19 @@ void execute(int argc, ...)
     va_end(va);
 }
 
+/* The console's clock_gettime is libkernel's, with FreeBSD's clock numbers;
+   the OpenOrbis headers give CLOCK_MONOTONIC Linux's, 1, which is FreeBSD's
+   CLOCK_VIRTUAL: the CPU time of the process, nearly still while it
+   waits. */
+#define KERNEL_CLOCK_MONOTONIC 4
+
+static long long now_ms(void)
+{
+    struct timespec now = {0, 0};
+    clock_gettime(KERNEL_CLOCK_MONOTONIC, &now);
+    return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 void daemon_thread(void)
 {
     /* The pid file comes first: start_daemon() waits for it to know that
@@ -139,16 +152,14 @@ void daemon_thread(void)
     for(;;)
     {
         unlink("/user/home/hamachi/var/run/logmein-hamachi/hamachid.lock");
-        struct timespec now;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        long long now_ms = (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-        if(last_start_ms >= 0 && now_ms - last_start_ms > 60000)
+        long long start_ms = now_ms();
+        if(last_start_ms >= 0 && start_ms - last_start_ms > 60000)
             backoff_us = 1000000;
         else if(last_start_ms >= 0)
             backoff_us *= 2;
         if(backoff_us > 10000000)
             backoff_us = 10000000;
-        last_start_ms = now_ms;
+        last_start_ms = start_ms;
         if(++respawns <= 5 || (respawns % 10) == 0)
             trace_log("daemon: engine respawn #%d (backoff=%dms)", respawns, backoff_us / 1000);
         int p = my_fork();
