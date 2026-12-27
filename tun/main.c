@@ -43,14 +43,30 @@
 struct malloc_type* get_M_TEMP(void);
 struct pr_usrreqs* get_udp_usrreqs(void);
 
+#ifdef PS4
+/* The functions of the protocol behind an IPv4 socket type, read from a
+   socket made for that: so->so_proto->pr_usrreqs (Sony's struct socket has
+   so_proto at +0x28, not where the headers put it). NULL if there is no
+   such socket. */
+static struct pr_usrreqs* usrreqs_of_socket(int type, int protocol)
+{
+    struct thread* td = curthread;
+    struct socket* so = NULL;
+    if(socreate(AF_INET, &so, type, protocol, td->td_ucred, td) || !so)
+        return NULL;
+    struct protosw* proto = *(struct protosw**)((char*)so + 0x28);
+    struct pr_usrreqs* ans = proto ? proto->pr_usrreqs : NULL;
+    soclose(so);
+    return ans;
+}
+#endif
+
 #if defined(PS4) && FIRMWARE < 400
 /* Before 4.00 no kernel code references udp_usrreqs in a way that locates
-   it, so the payload reads it from a UDP socket of its own:
-   so->so_proto->pr_usrreqs (Sony's struct socket has so_proto at +0x28,
-   not where the headers put it). The first call, from main() at load
-   time, looks it up; later calls, including the unhook during power-off,
-   only return the result. If the lookup fails, a table that nothing uses
-   takes the hook: broadcasts are then not duplicated. */
+   it, so the payload reads it from a UDP socket. The first call, from
+   main() at load time, looks it up; later calls, including the unhook
+   during power-off, only return the result. If the lookup fails, a table
+   that nothing uses takes the hook: broadcasts are then not duplicated. */
 static struct pr_usrreqs udp_usrreqs_unused;
 
 struct pr_usrreqs* get_udp_usrreqs(void)
@@ -58,16 +74,9 @@ struct pr_usrreqs* get_udp_usrreqs(void)
     static struct pr_usrreqs* found;
     if(!found)
     {
-        struct thread* td = curthread;
-        struct socket* so = NULL;
-        found = &udp_usrreqs_unused;
-        if(socreate(AF_INET, &so, SOCK_DGRAM, IPPROTO_UDP, td->td_ucred, td) == 0 && so)
-        {
-            struct protosw* proto = *(struct protosw**)((char*)so + 0x28);
-            if(proto && proto->pr_usrreqs)
-                found = proto->pr_usrreqs;
-            soclose(so);
-        }
+        found = usrreqs_of_socket(SOCK_DGRAM, IPPROTO_UDP);
+        if(!found)
+            found = &udp_usrreqs_unused;
         printf("[tun] udp_usrreqs %s\n", found == &udp_usrreqs_unused ? "not found" : "found");
     }
     return found;
@@ -105,6 +114,8 @@ static void netctl_hook(void);
 static void netctl_unhook_if_last(void);
 static void game_calls_hook(void);
 static void game_calls_unhook_if_last(void);
+static void p2p_hook(void);
+static void p2p_unhook_if_last(void);
 /* Multicast of games (with the game calls), for new_udp_send and
    tun_output. */
 static int mcast_send(struct socket* so, int flags, struct mbuf* m, struct sockaddr_in* sin, struct mbuf* control,
@@ -399,6 +410,7 @@ void opaque_free(void* o)
         unhook_pru_send_if_last();
         netctl_unhook_if_last();
         game_calls_unhook_if_last();
+        p2p_unhook_if_last();
         printf("[tun] tun%d: full teardown complete\n", idx);
         return;
     }
@@ -413,6 +425,7 @@ void opaque_free(void* o)
     unhook_pru_send_if_last();
     netctl_unhook_if_last();
     game_calls_unhook_if_last();
+    p2p_unhook_if_last();
     printf("[tun] tun%d: interface detached, sockets and opaque leaked\n", idx);
 }
 
@@ -510,6 +523,7 @@ int tun_open(struct cdev* cdev, int oflags, int devtype, struct thread* td)
     }
     netctl_hook();
     game_calls_hook();
+    p2p_hook();
     return devfs_set_cdevpriv(op, opaque_free);
 }
 
@@ -1726,6 +1740,58 @@ static void game_calls_hook(void)
         printf("[tun] games: system call hooks installed\n");
 }
 
+/* Sony's P2P sockets (SOCK_DGRAM_P2P): UDP datagrams between the P2P ports
+   of two consoles, 3658 as a rule, that begin with a small header with
+   virtual ports. They have their own table of protocol functions, and
+   udp_send never sees them: their broadcasts are copied to the tun
+   interfaces here, with the virtual port, which is in the address. */
+#define SOCK_DGRAM_P2P 6
+static struct pr_usrreqs* p2p_usrreqs;
+static int (*old_p2p_send)(struct socket*, int, struct mbuf*, struct sockaddr*, struct mbuf*, struct thread*);
+
+static int new_p2p_send(struct socket* so, int flags, struct mbuf* m, struct sockaddr* addr, struct mbuf* control,
+                        struct thread* td)
+{
+    const struct sockaddr_in* sin = (const struct sockaddr_in*)addr;
+    if(is_lan_broadcast(sin))
+        send_to_tun_broadcasts(old_p2p_send, so, flags, m, sin, td);
+    return old_p2p_send(so, flags, m, addr, control, td);
+}
+
+/* After netctl_hook, which finds the kernel's text. Same rules as the
+   system call hooks. */
+static void p2p_hook(void)
+{
+    static int searched;
+    if(!searched)
+    {
+        searched = 1;
+        struct pr_usrreqs* u = usrreqs_of_socket(SOCK_DGRAM_P2P, 0);
+        if(u && u != get_udp_usrreqs() && in_kernel_text(u->pru_send))
+            p2p_usrreqs = u;
+        printf("[tun] games: P2P sockets %s\n", p2p_usrreqs ? "found" : "not found, their broadcasts stay on the LAN");
+    }
+    if(!p2p_usrreqs || p2p_usrreqs->pru_send == new_p2p_send)
+        return;
+    if(old_p2p_send && p2p_usrreqs->pru_send != old_p2p_send)
+    {
+        printf("[tun] games: P2P sockets taken by something else, not hooked again\n");
+        return;
+    }
+    old_p2p_send = p2p_usrreqs->pru_send;
+    p2p_usrreqs->pru_send = new_p2p_send;
+}
+
+static void p2p_unhook_if_last(void)
+{
+    if(!p2p_usrreqs || p2p_usrreqs->pru_send != new_p2p_send)
+        return;
+    for(int i = 0; i < 10; i++)
+        if(ifaces[i])
+            return;
+    p2p_usrreqs->pru_send = old_p2p_send;
+}
+
 /* As netctl_unhook_if_last. */
 static void game_calls_unhook_if_last(void)
 {
@@ -1760,6 +1826,14 @@ static void game_calls_hook(void)
 }
 
 static void game_calls_unhook_if_last(void)
+{
+}
+
+static void p2p_hook(void)
+{
+}
+
+static void p2p_unhook_if_last(void)
 {
 }
 
