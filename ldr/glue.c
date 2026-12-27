@@ -76,11 +76,29 @@ int impl___cxa_atexit(void(*f)(void*), void* o, void* d)
     return 0;
 }
 
+/* A `hamachi` command that the app runs (popen.c) asks the daemon and waits
+   for the answer without a limit: the screen would stay frozen if the
+   engine never gave it. A command ends after this long. The login, the list
+   and the status can be asked again; the others change something on the
+   server, and get longer: ended too early, they would show an error for
+   something that is still being done. */
+#define CLI_ASK_MS 20000
+#define CLI_CHANGE_MS 60000
+static long long cli_deadline;
+
+static int cli_timeout_ms(void)
+{
+    if(my_argc < 2 || !strcmp(my_argv[1], "login") || !strcmp(my_argv[1], "list"))
+        return CLI_ASK_MS;
+    return CLI_CHANGE_MS;
+}
+
 void impl___libc_start_main(int(*main)(int, const char**), int _1, void* _2, void(*init)(void), void(*fini)(void), void(*rtld_fini)(void), void* stack_end)
 {
     is_main_thread = 1;
     reset_pipe_state();
     report_engine_threads("engine start");
+    cli_deadline = ldr_monotonic_ms() + cli_timeout_ms();
     init();
     impl_exit(main(my_argc, my_argv));
 }
@@ -835,6 +853,16 @@ static int collect_events(struct linux_epoll_event* ee, int maxevents, int wait_
     return idx;
 }
 
+/* Ends the command that the app runs if it is over its time. */
+static void end_late_command(void)
+{
+    static const char message[] = "The Hamachi engine did not answer.\n";
+    if(!is_in_popen || ldr_monotonic_ms() < cli_deadline)
+        return;
+    popen_write(message, sizeof(message) - 1);
+    impl_exit(1);
+}
+
 int impl_epoll_wait(int fd, struct linux_epoll_event* ee, int maxevents, int timeout)
 {
     if(fd != 65536 || !epoll_rs)
@@ -848,6 +876,7 @@ int impl_epoll_wait(int fd, struct linux_epoll_event* ee, int maxevents, int tim
         return -1;
     }
     engine_loop_turn();
+    end_late_command();
     long long deadline = timeout > 0 ? ldr_monotonic_ms() + timeout : 0;
     int wait_ms = 0;
     for(;;)
@@ -864,6 +893,7 @@ int impl_epoll_wait(int fd, struct linux_epoll_event* ee, int maxevents, int tim
             if(left < wait_ms)
                 wait_ms = (int)left;
         }
+        end_late_command();
     }
 }
 
@@ -1037,6 +1067,14 @@ int impl_connect(int sockfd, const struct linux_sockaddr* addr, socklen_t l)
             errno = linux_errno(EHOSTUNREACH);
             return -1;
         }
+    }
+    if(is_in_popen)
+    {
+        /* The first exchange with the daemon is a blocking read, which the
+           engine starts again when it times out: impl_recv() looks at the
+           time of the command each time. */
+        struct timeval limit = {1, 0};
+        setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
     }
     int ans = connect(sockfd, &bsd_addr.addr, bsd_len);
     /* Completion of a non-blocking connect is reported by impl_epoll_wait. */
@@ -1212,6 +1250,8 @@ ssize_t impl_recv(int fd, void* data, size_t sz, int flags)
 {
     dbg_printf("recv(%d, %p, %llu, %d)...\n", fd, data, sz, flags);
     ssize_t ans = recv(fd, data, sz, flags);
+    if(ans < 0 && errno == EAGAIN)
+        end_late_command();
     dbg_printf("recv(%d, %p, %llu, %d) = %lld\n", fd, data, sz, flags, ans);
     return linux_result(ans);
 }
