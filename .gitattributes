@@ -4,8 +4,6 @@
 *.bat text eol=crlf
 
 # Stored with CRLF in the original repository: kept byte for byte.
-app/app/graphics.cpp -text
-app/app/graphics.h -text
 app/link.x -text
 pkg/pkg.gp4 -text
 

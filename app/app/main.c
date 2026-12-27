@@ -102,7 +102,7 @@ static const char login_failed_msg[] =
     "Could not log in.\n\n"
     "The Hamachi engine kept failing to reach its servers. Check the network, then restart the app.";
 
-/* Daemon start for the restart actions (L1, R1 then X), same sequence as
+/* Daemon start for Restart, and for Stop then Start, same sequence as
    at app startup: load the tun driver, launch the daemon, wait for its
    session. Returns NULL on success, or the message to show. The GUI must
    be initialized. */
@@ -118,12 +118,12 @@ static const char* bringup_daemon(void)
     return login_failed_msg;
 }
 
-/* L1 restarts the daemon. R1 stops it, then starts it again once X is
+/* Restart the daemon; or stop it, then start it again once X is
    pressed: the app does not exit by itself, since the system reports an
    exit() as "an error has occurred". */
 static void restart_daemon(int wait_for_x)
 {
-    gui_show_status_message(wait_for_x ? "Stopping daemon..." : "Restarting daemon...");
+    gui_show_status_message(wait_for_x ? "Stopping Hamachi..." : "Restarting Hamachi...");
     if(stop_daemon() != 0)
     {
         /* The process survived SIGTERM and SIGKILL. Its overlay is still
@@ -135,15 +135,15 @@ static void restart_daemon(int wait_for_x)
     sceKernelUsleep(500000);
     if(wait_for_x)
     {
-        gui_show_error_dialog("Daemon stopped.\n\nPress X to start it again, or press the PS button and close this app.");
-        gui_show_status_message("Restarting daemon...");
+        gui_show_stopped();
+        gui_show_status_message("Starting Hamachi...");
     }
     const char* err = bringup_daemon();
     if(err)
         gui_show_error_dialog(err);
 }
 
-/* R2: the keyboard, starting from the current nickname, then
+/* The keyboard, starting from the current nickname, then
    `hamachi set-nick`. Once it answers ok, the new nickname is shown at
    once: the server confirms it a moment later, and until then the status
    still gives the old one. */
@@ -407,7 +407,7 @@ int main(int argc, const char** argv)
         }
         netctl_check(me.address);
         /* Fetched again after every action, and on a timer while the
-           list is shown (GUI_REFRESH, see gui.cpp): right after a daemon
+           list is shown (GUI_REFRESH, see gui_list.c): right after a daemon
            start it can stay empty until the engine has synchronised its
            networks, and the member states change. */
         struct hm_list* list = hm_list_fetch();
@@ -478,9 +478,12 @@ int main(int argc, const char** argv)
                 sceKernelUsleep(1000000);
             }
         }
-        else if(action == GUI_STOP_DAEMON) // R1: stop the daemon, start it again on X
+        else if(action == GUI_STOP_DAEMON) // start it again on X
+        {
             restart_daemon(1);
-        else if(action == GUI_RESTART_DAEMON) // L1
+            gui_set_identity(&me); // hidden while it was stopped
+        }
+        else if(action == GUI_RESTART_DAEMON)
             restart_daemon(0);
         else if(action == GUI_SET_NICK)
             change_nickname(&me);
@@ -507,7 +510,7 @@ int main(int argc, const char** argv)
         {
             char* msg;
             msg = concat3("Do you want to leave ", net->name, "?");
-            int ans = gui_show_question(msg);
+            int ans = gui_show_question(msg, NULL, "Leave");
             free(msg);
             if(!ans)
                 goto action_fail;
@@ -522,7 +525,7 @@ int main(int argc, const char** argv)
             {
                 free(errs);
                 msg = concat3("You are the owner of ", net->name, ". Delete network?");
-                int ans = gui_show_question(msg);
+                int ans = gui_show_question(msg, NULL, "Delete");
                 free(msg);
                 if(!ans)
                     goto action_fail;

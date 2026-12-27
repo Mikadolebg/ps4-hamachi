@@ -3,7 +3,7 @@ PROJDIR     := $(shell basename $(CURDIR))
 INTDIR      := $(PROJDIR)/x64/Debug
 
 # Libraries linked into the ELF.
-LIBS        := -lc -lkernel -lSceNet -lSceNetCtl -lc++ -lSceVideoOut -lSceFreeType -lSceSysmodule -lSceUserService -lSceSystemService -lScePad -lSceImeDialog
+LIBS        := -lc -lkernel -lSceNet -lSceNetCtl -lSceVideoOut -lSceFreeType -lSceSysmodule -lSceUserService -lSceSystemService -lScePad -lSceImeDialog
 
 # Compiler options. You likely won't need to touch these.
 UNAME_S := $(shell uname -s)
@@ -28,13 +28,13 @@ LFLAGS      += --wrap=malloc --wrap=calloc --wrap=realloc --wrap=free
 
 CFILES      := $(wildcard $(SDIR)/*.c) $(wildcard $(SDIR)/*/*.c)
 DIRS        := $(patsubst $(SDIR)/%, $(ODIR)/%, $(wildcard $(SDIR)/*/))
-CPPFILES    := $(wildcard $(SDIR)/*.cpp)
-OBJS        := $(patsubst $(SDIR)/%.c, $(ODIR)/%.o, $(CFILES)) $(patsubst $(SDIR)/%.cpp, $(ODIR)/%.o, $(CPPFILES)) ../ldr/ldr ../tun/tunldr.o
+OBJS        := $(patsubst $(SDIR)/%.c, $(ODIR)/%.o, $(CFILES)) ../ldr/ldr ../tun/tunldr.o
 
 TARGET = eboot.bin
 
 # These draw pixel by pixel.
 $(addprefix $(ODIR)/, canvas.o font.o text.o): CFLAGS += -O2
+$(addprefix $(ODIR)/, gui_backdrop.o waves.o): CFLAGS += -O2
 
 # Create the intermediate directory incase it doesn't already exist.
 _unused := $(shell mkdir -p $(INTDIR))
@@ -49,9 +49,6 @@ $(DIRS):
 	mkdir -p $@
 
 $(ODIR)/%.o: $(SDIR)/%.c | $(DIRS)
-	$(CC) $(CFLAGS) -o $@ $<
-
-$(ODIR)/%.o: $(SDIR)/%.cpp | $(DIRS)
 	$(CC) $(CFLAGS) -o $@ $<
 
 $(ODIR):

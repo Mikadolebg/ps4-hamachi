@@ -4,9 +4,8 @@
 # own oosdk_use.nix fetches from local checkouts that are not distributed.
 #
 # The toolchain is pinned to 6bdc88a, the revision the author uses: its
-# include/orbis/_types/ime_dialog.h declares `uint16_t* inputTextBuffer`,
-# which app/app/gui.cpp relies on (the oo_nixos default, 8d15743, declares
-# wchar_t* and gui.cpp no longer compiles).
+# include/orbis/_types/ime_dialog.h declares `uint16_t* inputTextBuffer`, as
+# the console has it (wchar_t* in the oo_nixos default, 8d15743).
 
 let
   oosdk = (import ./oo_nixos/default.nix {}).overrideAttrs (o: {

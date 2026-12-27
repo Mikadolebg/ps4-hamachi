@@ -91,8 +91,7 @@ directly on a Windows drive is slow and PkgTool fails there).
 - **`openorbis/oosdk_use_github.nix`.** The author's own version fetched
   sources from a local disk; this one fetches the same revisions from
   GitHub. The OpenOrbis toolchain is pinned to `6bdc88a`: at the default
-  revision, `ime_dialog.h` declares `wchar_t*` and `app/app/gui.cpp` no
-  longer compiles.
+  revision, `ime_dialog.h` declares `wchar_t*` instead of 16-bit characters.
 - **Unwrapped gcc + `LIBRARY_PATH`** (`shell.nix`): `blobs/Makefile` links
   `cpp.elf` with `-no-pie -Ttext=0x60000000`, which the usual Nix gcc
   wrapper breaks.
