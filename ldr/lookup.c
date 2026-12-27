@@ -138,6 +138,7 @@ extern char impl_isalnum[];
 extern char impl_mktime[];
 extern char impl_perror[];
 extern char impl_rename[];
+extern char impl_strerror[];
 extern char impl_strsignal[];
 extern char impl_tcgetattr[];
 extern char impl_tcsetattr[];
@@ -310,7 +311,7 @@ struct symbol_desc symbols[] = {
     {"strcmp", strcmp, 1},
     {"strcpy", strcpy, 1},
     {"strdup", impl_strdup, 1},
-    {"strerror", strerror, 1},
+    {"strerror", impl_strerror, 1},
     {"strlen", strlen, 1},
     {"strncasecmp", strncasecmp, 1},
     {"strncmp", strncmp, 1},

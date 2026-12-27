@@ -24,6 +24,7 @@
 #include "tun_wait.h"
 #include "sock_wait.h"
 #include "capture.h"
+#include "linux_net.h"
 #include "stdio_lock.h"
 #undef fileno
 int fileno(FILE*);
@@ -889,12 +890,21 @@ int impl_pipe(int fds[2])
     return 0;
 }
 
+/* The result of a native socket call, with errno as the engine expects
+   it. */
+static ssize_t linux_result(ssize_t result)
+{
+    if(result < 0)
+        errno = linux_errno(errno);
+    return result;
+}
+
 int impl_socket(int domain, int type, int protocol)
 {
     if(domain == 10)
         domain = AF_INET6;
     int ans = socket(domain, type, protocol);
-    return register_fd(ans);
+    return register_fd(linux_result(ans));
 }
 
 union bsd_addr
@@ -990,7 +1000,7 @@ int impl_bind(int sockfd, const struct linux_sockaddr* addr, socklen_t l)
         errno = ENOSYS;
         return -1;
     }
-    return bind(sockfd, &bsd_addr.addr, bsd_len);
+    return linux_result(bind(sockfd, &bsd_addr.addr, bsd_len));
 }
 
 int impl_connect(int sockfd, const struct linux_sockaddr* addr, socklen_t l)
@@ -1008,7 +1018,7 @@ int impl_connect(int sockfd, const struct linux_sockaddr* addr, socklen_t l)
         dbg_printf("connect(AF_INET, %d, %hd)\n", ((const struct linux_sockaddr_in*)addr)->sin_addr.s_addr, ((const struct linux_sockaddr_in*)addr)->sin_port);
         if(((const struct linux_sockaddr_in*)addr)->sin_addr.s_addr == htonl(0xa9fea9fe))
         {
-            errno = EHOSTUNREACH;
+            errno = linux_errno(EHOSTUNREACH);
             return -1;
         }
     }
@@ -1016,9 +1026,7 @@ int impl_connect(int sockfd, const struct linux_sockaddr* addr, socklen_t l)
     /* Completion of a non-blocking connect is reported by impl_epoll_wait. */
     if(sockfd >= 0 && sockfd < FD_SETSIZE && (ans == 0 || errno == EINPROGRESS))
         connect_pending[sockfd] = 1;
-    if(errno == EINPROGRESS)
-        errno = 115; // EINPROGRESS
-    return ans;
+    return linux_result(ans);
 }
 
 int impl_chmod(const char* path, mode_t mode)
@@ -1130,7 +1138,7 @@ int impl_ioctl(int fd, int cmd, void* data)
         }
         int ans = ioctl(fd, (unsigned)cmd, &ifr);
         dbg_printf("ans = %d, errno = %d\n", ans, errno);
-        return ans;
+        return linux_result(ans);
     }
     abort();
 }
@@ -1161,7 +1169,7 @@ int impl_accept(int sock, struct linux_sockaddr* addr, socklen_t* l)
     /* Register the accepted fd as a resource so resource_collect closes
        it at impl_exit / my_exit. Without this, every accept inside the
        daemon's hamachid setjmp/longjmp loop leaks a kernel fd. */
-    return register_fd(ans);
+    return register_fd(linux_result(ans));
 }
 
 ssize_t impl_send(int fd, void* data, size_t sz, int flags)
@@ -1169,9 +1177,7 @@ ssize_t impl_send(int fd, void* data, size_t sz, int flags)
     dbg_printf("send(%d, %p, %llu, %d)...\n", fd, data, sz, flags);
     ssize_t ans = send(fd, data, sz, flags);
     dbg_printf("send(%d, %p, %llu, %d) = %lld\n", fd, data, sz, flags, ans);
-    if(errno == EAGAIN)
-        errno = 11; // EAGAIN
-    return ans;
+    return linux_result(ans);
 }
 
 ssize_t impl_recv(int fd, void* data, size_t sz, int flags)
@@ -1179,9 +1185,7 @@ ssize_t impl_recv(int fd, void* data, size_t sz, int flags)
     dbg_printf("recv(%d, %p, %llu, %d)...\n", fd, data, sz, flags);
     ssize_t ans = recv(fd, data, sz, flags);
     dbg_printf("recv(%d, %p, %llu, %d) = %lld\n", fd, data, sz, flags, ans);
-    if(errno == EAGAIN)
-        errno = 11; // EAGAIN
-    return ans;
+    return linux_result(ans);
 }
 
 int impl_fcntl(int fd, int cmd, int arg)
@@ -1294,6 +1298,8 @@ int impl_getsockname(int sock, struct linux_sockaddr* addr, socklen_t* addrlen)
     socklen_t sz = sizeof(b_addr);
     int ans = getsockname(sock, &b_addr.addr, &sz);
     union linux_addr l_addr;
+    if(ans < 0)
+        return linux_result(ans);
     bsd_addr_to_linux_addr(&b_addr.addr, &l_addr, &sz, "getsockname");
     if(sz > *addrlen)
         sz = *addrlen;
@@ -1308,6 +1314,8 @@ int impl_getpeername(int sock, struct linux_sockaddr* addr, socklen_t* addrlen)
     socklen_t sz = sizeof(b_addr);
     int ans = getpeername(sock, &b_addr.addr, &sz);
     union linux_addr l_addr;
+    if(ans < 0)
+        return linux_result(ans);
     bsd_addr_to_linux_addr(&b_addr.addr, &l_addr, &sz, "getpeername");
     if(sz > *addrlen)
         sz = *addrlen;
@@ -1316,35 +1324,45 @@ int impl_getpeername(int sock, struct linux_sockaddr* addr, socklen_t* addrlen)
     return ans;
 }
 
-/*void translate_sockopt(int* l, int* o)
-{
-    int level = *l;
-    int optname = *o;
-    if(level == 1)
-    {
-        level = SOL_SOCKET;
-        if(optname == 8)
-            optname = SO_RCVBUF;
-        else if(optname == 7)
-            optname = SO_SNDBUF;
-        else
-            abort();
-    }
-    else if(level != 0) // SOL_IP ??
-        abort();
-    *l = level;
-    *o = optname;
-}*/
+/* The size of a socket buffer. The engine asks for 1.2 MB on its UDP socket;
+   Linux, without failing, gives at most net.core.rmem_max, 208 KB by
+   default. Close to that here: over 180 full packets, where the PS4's
+   default of 42080 bytes holds 29, and a stuck engine cannot hold much of
+   the console's network memory. A size that the kernel refuses is halved. */
+#define SOCKET_BUFFER_MAX (256 * 1024)
 
+static void set_buffer_size(int sockfd, int name, int asked)
+{
+    int size = asked < SOCKET_BUFFER_MAX ? asked : SOCKET_BUFFER_MAX;
+    while(size > 0 && setsockopt(sockfd, SOL_SOCKET, name, &size, sizeof(size)))
+        size /= 2;
+    stdio_lock();
+    printf("[ldr] socket %s buffer: %d bytes, %d asked\n", name == SO_RCVBUF ? "receive" : "send", size, asked);
+    stdio_unlock();
+}
+
+/* An option that the loader does not know succeeds without effect. */
 int impl_setsockopt(int sockfd, int level, int optname, const void* optval, socklen_t optlen)
 {
     dbg_printf("setsockopt(%d, %d, %d, %p, %d)\n", sockfd, level, optname, optval, optlen);
-    return 0;
+    int nlevel, name;
+    if(!native_sockopt(level, optname, &nlevel, &name))
+        return 0;
+    if(nlevel == SOL_SOCKET && (name == SO_RCVBUF || name == SO_SNDBUF) && optlen == sizeof(int))
+    {
+        set_buffer_size(sockfd, name, *(const int*)optval);
+        return 0;
+    }
+    return linux_result(setsockopt(sockfd, nlevel, name, optval, optlen));
 }
 
+/* An option that the loader does not know reads as 0. */
 int impl_getsockopt(int sockfd, int level, int optname, void* optval, socklen_t* optlen)
 {
-    dbg_printf("getsockopt(%d, %d, %d, %p, %d)\n", sockfd, level, optname, optval, optlen);
+    dbg_printf("getsockopt(%d, %d, %d, %p, %d)\n", sockfd, level, optname, optval, *optlen);
+    int nlevel, name;
+    if(native_sockopt(level, optname, &nlevel, &name))
+        return linux_result(getsockopt(sockfd, nlevel, name, optval, optlen));
     memset(optval, 0, *optlen);
     return 0;
 }
@@ -1353,10 +1371,7 @@ int impl_sendto(int sockfd, const void* buf, size_t len, int flags, const struct
 {
     union bsd_addr a;
     linux_addr_to_bsd_addr(sa, &a, &l, "sendto");
-    int ans = sendto(sockfd, buf, len, flags, &a.addr, l);
-    if(errno == EAGAIN)
-        errno = 11;
-    return ans;
+    return linux_result(sendto(sockfd, buf, len, flags, &a.addr, l));
 }
 
 int impl_recvfrom(int sockfd, void* buf, size_t len, int flags, struct linux_sockaddr* sa, socklen_t* l)
@@ -1364,14 +1379,14 @@ int impl_recvfrom(int sockfd, void* buf, size_t len, int flags, struct linux_soc
     union bsd_addr a;
     socklen_t ll = sizeof(a);
     int ans = recvfrom(sockfd, buf, len, flags, &a.addr, &ll);
+    if(ans < 0)
+        return linux_result(ans);
     union linux_addr aa;
     bsd_addr_to_linux_addr(&a.addr, &aa, &ll, "recvfrom");
     if(ll > *l)
         ll = *l;
     *l = ll;
     memcpy(sa, &aa.addr, ll);
-    if(errno == EAGAIN)
-        errno = 11;
     return ans;
 }
 
@@ -1399,7 +1414,7 @@ ssize_t impl_read(int fd, void* buf, size_t cnt)
             tun_wait_arm();
         return ans;
     }
-    return read(fd, buf, cnt);
+    return linux_result(read(fd, buf, cnt));
 }
 
 ssize_t impl_write(int fd, const void* buf, size_t cnt)
@@ -1412,7 +1427,7 @@ ssize_t impl_write(int fd, const void* buf, size_t cnt)
         return cnt;
     }
     else
-        return write(fd, buf, cnt);
+        return linux_result(write(fd, buf, cnt));
 }
 
 int impl_gethostname(char* tgt, int l)
@@ -1518,6 +1533,12 @@ char* impl_fgets(char* s, int sz, FILE* f)
     if(i == 0) return NULL;
     s[i] = 0;
     return s;
+}
+
+/* errno holds Linux numbers after a socket call (linux_net.c). */
+char* impl_strerror(int number)
+{
+    return strerror(native_errno(number));
 }
 
 /* getnameinfo: hamachid's only call (0x50b686, reverse DNS in its resolver

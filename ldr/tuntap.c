@@ -8,6 +8,7 @@
 #include "tun_wait.h"
 #include "capture.h"
 #include "arp_hold.h"
+#include "linux_net.h"
 
 #ifdef DEBUG_PRINTS
 #define dbg_printf printf
@@ -127,6 +128,8 @@ ssize_t tuntap_read(int fd, char* buf, size_t cnt)
         return held + 14;
     }
     ssize_t ans = read(fd, buf, cnt);
+    if(ans < 0)
+        errno = linux_errno(errno);
     if(ans <= 0)
         return ans;
     capture_packet(buf, ans);
@@ -205,6 +208,7 @@ ssize_t tuntap_write(int fd, const char* buf, size_t cnt)
         if(ans < 0)
         {
             dbg_printf("[tuntap] errno = %d\n", errno);
+            errno = linux_errno(errno);
             return ans;
         }
         return ans + 14;
