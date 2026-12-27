@@ -33,6 +33,9 @@ OBJS        := $(patsubst $(SDIR)/%.c, $(ODIR)/%.o, $(CFILES)) $(patsubst $(SDIR
 
 TARGET = eboot.bin
 
+# These draw pixel by pixel.
+$(addprefix $(ODIR)/, canvas.o font.o text.o): CFLAGS += -O2
+
 # Create the intermediate directory incase it doesn't already exist.
 _unused := $(shell mkdir -p $(INTDIR))
 
