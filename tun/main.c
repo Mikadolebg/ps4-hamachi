@@ -204,7 +204,75 @@ struct opaque
     int idx;
     struct mtx lock;
     tinylock free_lock;
+    u_int* queue; /* limits of receiver's queue, raised; NULL if left alone */
 };
+
+#ifdef PS4
+/* The packets for the engine wait in receiver, whose size is the system's
+   for local datagrams (net.local.dgram.recvspace, which Sony closes to
+   programs): 4096 bytes, two full packets of 1404. A third one sent before
+   the engine reads is lost, and with it a whole datagram of three
+   fragments. The queue is raised to about as many packets as FreeBSD's own
+   tun interface has (50).
+
+   The limits are in struct socket, in its struct sockbuf: sb_cc, sb_hiwat,
+   sb_mbcnt, sb_mcnt, sb_ccnt, sb_mbmax, six ints in a row (sb_hiwat at
+   +0x150 on 10.50, 13.52 and 14.00). In a socket just created, they hold 0,
+   4096, 0, 0, 0 and 8 * 4096: they are changed only where exactly that is
+   found, once. */
+#define QUEUE_SYSTEM_BYTES 4096
+#define QUEUE_BYTES 65536
+#define QUEUE_MBUFS 8        /* sb_mbmax / sb_hiwat, the kernel's sb_efficiency */
+#define QUEUE_SEARCH 0x280   /* the start of struct socket, with both sockbufs */
+#define QUEUE_HIWAT 0        /* from the pointer that find_queue returns */
+#define QUEUE_MBMAX 4
+
+static u_int* find_queue(struct socket* so)
+{
+    u_int* w = (u_int*)so;
+    u_int* found = NULL;
+    for(int i = 0; i + 6 <= QUEUE_SEARCH / 4; i++)
+    {
+        if(w[i] || w[i + 1] != QUEUE_SYSTEM_BYTES || w[i + 2] || w[i + 3] || w[i + 4]
+           || w[i + 5] != QUEUE_MBUFS * QUEUE_SYSTEM_BYTES)
+            continue;
+        if(found)
+            return NULL;
+        found = &w[i + 1];
+    }
+    return found;
+}
+
+static u_int* raise_queue(struct socket* so)
+{
+    u_int* queue = find_queue(so);
+    if(queue)
+    {
+        queue[QUEUE_MBMAX] = QUEUE_MBUFS * QUEUE_BYTES;
+        queue[QUEUE_HIWAT] = QUEUE_BYTES;
+    }
+    printf("[tun] queue of %d bytes%s\n", queue ? QUEUE_BYTES : QUEUE_SYSTEM_BYTES,
+           queue ? "" : ", the system's (its place was not recognised)");
+    return queue;
+}
+
+/* Before the socket is closed: the kernel takes sb_hiwat off the total of
+   its user, to which it had added the system's size. */
+static void restore_queue(u_int* queue)
+{
+    if(queue)
+        queue[QUEUE_HIWAT] = QUEUE_SYSTEM_BYTES;
+}
+#else
+static u_int* raise_queue(struct socket* so)
+{
+    return NULL;
+}
+
+static void restore_queue(u_int* queue)
+{
+}
+#endif
 
 static int family = 0x0800;
 
@@ -322,6 +390,7 @@ void opaque_free(void* o)
         tiny_lock(&op->free_lock);
         detach_iface(op);
         soclose(op->sender);
+        restore_queue(op->queue);
         soclose(op->receiver);
         tiny_unlock(&op->free_lock);
         mtx_destroy(&op->lock);
@@ -372,6 +441,7 @@ struct opaque* opaque_alloc(struct thread* td, int idx)
     if(socreate(AF_UNIX, &op->receiver, SOCK_DGRAM, 0, td->td_ucred, td))
         goto fail_receiver;
     printf("[tun] .receiver = 0x%llx\n", op->receiver);
+    op->queue = raise_queue(op->receiver);
     soconnect2(op->sender, op->receiver);
     soconnect2(op->receiver, op->sender);
 #ifdef IFNET_CACHE
@@ -399,6 +469,7 @@ struct opaque* opaque_alloc(struct thread* td, int idx)
     mtx_unlock(&op->lock);
     return op;
 fail_iface:
+    restore_queue(op->queue);
     soclose(op->receiver);
 fail_receiver:
     soclose(op->sender);
