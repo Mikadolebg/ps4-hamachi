@@ -65,7 +65,9 @@ struct atexit_cb
 
 __thread int is_main_thread;
 FILE* log_handle;
-const char* log_path = PREFIX "/var/lib/logmein-hamachi/h2-engine.log";
+/* The engine log: the engine opens and closes it around every line, the
+   loader keeps it open (impl_fopen64). */
+#define ENGINE_LOG "/var/lib/logmein-hamachi/h2-engine.log"
 
 int impl___cxa_atexit(void(*f)(void*), void* o, void* d)
 {
@@ -462,15 +464,17 @@ FILE* impl_fopen64(const char* path, const char* mode)
     char* pp = build_fake_path(path);
     if(!pp)
         return 0;
-    if(!strcmp(path, "/var/lib/logmein-hamachi/h2-engine.log"))
+    if(!strcmp(path, ENGINE_LOG))
     {
-        if(log_handle)
-            ans = log_handle;
-        else
+        stdio_lock();
+        if(!log_handle)
         {
-            ans = log_handle = fopen(pp, "w");
-            setvbuf(ans, NULL, _IOLBF, 1024);
+            log_handle = fopen(pp, "w");
+            if(log_handle)
+                setvbuf(log_handle, NULL, _IOLBF, 1024);
         }
+        ans = log_handle;
+        stdio_unlock();
     }
     else
         ans = fopen(pp, mode);
@@ -518,12 +522,31 @@ int impl_unlink(const char* path)
     return ans;
 }
 
-/* rename: used by hamachid's log rotation ("<log>.old"). */
+/* The engine log has just been renamed: the stream that the loader keeps
+   open goes on in a new file at path. Without this, the engine would write
+   to the old one and, at its next rotation, delete it while it grows. */
+static void restart_log(const char* path)
+{
+    stdio_lock();
+    int fd = log_handle ? open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666) : -1;
+    if(fd >= 0)
+    {
+        fflush(log_handle);
+        dup2(fd, fileno(log_handle));
+        close(fd);
+    }
+    stdio_unlock();
+}
+
+/* rename: used by hamachid's log rotation (0x4be76c: "<log>.old", once the
+   log is over 4 MB, looked at every 16 lines). */
 int impl_rename(const char* from, const char* to)
 {
     char* pf = build_fake_path(from);
     char* pt = pf ? build_fake_path(to) : NULL;
     int ans = (pf && pt) ? rename(pf, pt) : -1;
+    if(!ans && !strcmp(from, ENGINE_LOG))
+        restart_log(pf);
     free(pf);
     free(pt);
     return ans;
