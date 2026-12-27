@@ -43,7 +43,11 @@ static void copy_trimmed(char* dst, size_t dsz, const char* src, size_t n)
     while(n && src[n - 1] == ' ')
         n--;
     if(n >= dsz)
+    {
         n = dsz - 1;
+        while(n && (src[n] & 0xc0) == 0x80) /* not inside a UTF-8 character */
+            n--;
+    }
     memcpy(dst, src, n);
     dst[n] = 0;
 }

@@ -174,6 +174,10 @@ static int test_identity_parse(void)
     memcpy(longnick, "  nickname   : ", 15);
     hm_identity_parse(longnick, sizeof(longnick), &me);       /* no '\n', too long */
     CHECK(strlen(me.nick) == sizeof(me.nick) - 1);
+    for(size_t i = 15; i + 1 < sizeof(longnick); i += 2)
+        memcpy(longnick + i, "\xc3\xa9", 2);                  /* two bytes a letter: cut between two */
+    hm_identity_parse(longnick, sizeof(longnick), &me);
+    CHECK(strlen(me.nick) == sizeof(me.nick) - 2);
 
     scripted_size = 0;
     hm_identity_fetch(&me);                                   /* empty answer */
