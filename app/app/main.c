@@ -113,12 +113,7 @@ static const char* bringup_daemon(void)
         return daemon_stuck_msg;
     if(d_st > 0)
         return "Could not restart the daemon.\n\nPress OK and relaunch Hamachi from the PS menu.";
-    if(!d_st)
-    {
-        gui_show_status_message("Launching daemon...");
-        sceKernelUsleep(5000000);
-    }
-    if(session_probe_ok() || wait_logged_in())
+    if(wait_logged_in())
         return NULL;
     return login_failed_msg;
 }
@@ -305,23 +300,32 @@ static int session_probe_ok(void)
     return ok;
 }
 
-/* Retries session_probe_ok() every 5 s for up to 5 minutes. The engine
-   waits about 90 s between its own reconnection attempts, so a short
-   timeout would fail while it is recovering. */
+/* Asks for the session until it is up, for up to 5 minutes: the engine
+   waits about 90 s between its own reconnection attempts. `hamachi login`
+   waits for the session itself (up to 20 s, ldr/glue.c), so the pause only
+   counts when it fails at once. It is short at first, since a daemon just
+   launched takes a moment to listen, then long: without a network, every
+   login fails at once. */
+#define LOGIN_LIMIT_S 300
+#define LOGIN_START_S 10
+#define LOGIN_START_PAUSE_US 500000
+#define LOGIN_PAUSE_US 5000000
+
 static int wait_logged_in(void)
 {
-    for(int t = 0; t < 60; t++)
+    uint64_t start = sceKernelGetProcessTime();
+    gui_show_status_message("Logging in...");
+    for(;;)
     {
-        gui_show_status_message("Logging in...");
-        if(session_probe_ok())
+        int ok = session_probe_ok();
+        double seconds = (sceKernelGetProcessTime() - start) / 1e6;
+        if(ok || seconds > LOGIN_LIMIT_S)
         {
-            trace_log("gui: session ok after ~%ds", t * 5);
-            return 1;
+            trace_log("gui: %s after %.1f s", ok ? "session up" : "no session", seconds);
+            return ok;
         }
-        sceKernelUsleep(5000000);
+        sceKernelUsleep(seconds < LOGIN_START_S ? LOGIN_START_PAUSE_US : LOGIN_PAUSE_US);
     }
-    trace_log("gui: wait_logged_in gave up after ~300s");
-    return 0;
 }
 
 int main(int argc, const char** argv)
@@ -383,18 +387,8 @@ int main(int argc, const char** argv)
     void* buf = 0;
     size_t sz = 0;
     char* errs;
-    if(!d_st)
-    {
-        gui_show_status_message("Launching daemon...");
-        sceKernelUsleep(5000000);
-    }
-    /* A daemon still running from an earlier launch usually has its
-       session up already: the network list then shows at once. */
-    if(!session_probe_ok())
-    {
-        if(!wait_logged_in())
-            gui_show_error_screen(login_failed_msg); //noreturn
-    }
+    if(!wait_logged_in())
+        gui_show_error_screen(login_failed_msg); //noreturn
     buf = 0;
     sz = 0;
     int action, netid = load_saved_netid(), saved_netid = netid;

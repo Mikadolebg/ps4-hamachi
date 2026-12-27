@@ -459,9 +459,9 @@ int start_daemon(void)
            daemon that does start: success is the daemon's pid file and a
            live process, checked for up to 10 s. */
         trace_log("start_daemon: launchApp rc=0x%x, checking the daemon", rc);
-        for(int i = 0; i < 20; i++)
+        for(int i = 0; i < 100; i++)
         {
-            sceKernelUsleep(500000);
+            sceKernelUsleep(100000);
             pid_t np = read_daemon_pid();
             if(np > 0 && pid_alive(np))
             {
