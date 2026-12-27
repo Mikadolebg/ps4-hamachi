@@ -256,6 +256,10 @@ static void unhook_pru_send_if_last(void)
     for(int i = 0; i < 10; i++)
         if(ifaces[i])
             return; /* a live iface still needs broadcast duplication */
+    /* Something else has hooked pru_send since, and calls new_udp_send:
+       left alone. */
+    if(get_udp_usrreqs()->pru_send != new_udp_send)
+        return;
     hook_passthrough = 1;
     for(volatile int spin = 0; spin < 8000000 && hook_refs != 0; spin++)
         ;
@@ -413,7 +417,9 @@ int tun_open(struct cdev* cdev, int oflags, int devtype, struct thread* td)
        again. hook_passthrough is cleared after the store, so a packet sent
        in between is only forwarded, not duplicated. */
     copy_errors_reported = 0;
-    if(hook_removed)
+    if(hook_removed && get_udp_usrreqs()->pru_send != old_udp_send)
+        printf("[tun] pru_send taken by something else, not hooked again\n");
+    else if(hook_removed)
     {
         get_udp_usrreqs()->pru_send = new_udp_send;
         hook_passthrough = 0;
@@ -1123,6 +1129,13 @@ static void netctl_hook(void)
     }
     if(!netctl_entry || netctl_entry->call == netctl_ipmimgr_call)
         return;
+    /* Taken over by something else that may call netctl_ipmimgr_call:
+       wrapping it would make the two call each other without end. */
+    if(old_ipmimgr_call && netctl_entry->call != old_ipmimgr_call)
+    {
+        printf("[tun] netctl: ipmimgr_call taken by something else, not hooked again\n");
+        return;
+    }
     netctl_reported = 0;
     netctl_last_value[0] = netctl_last_value[1] = 0;
     old_ipmimgr_call = netctl_entry->call;
@@ -1624,6 +1637,12 @@ static void game_calls_hook(void)
         struct game_call* c = &game_calls[i];
         if(!c->entry || c->entry->call == c->wrapper)
             continue;
+        /* As in netctl_hook. */
+        if(c->old && c->entry->call != c->old)
+        {
+            printf("[tun] games: %s taken by something else, not hooked again\n", c->name);
+            continue;
+        }
         if(!installed)
             game_calls_reported = 0;
         c->old = c->entry->call;
