@@ -13,6 +13,7 @@ engine start.
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "stdio_lock.h"
 
 extern FILE* log_handle;
 
@@ -80,6 +81,7 @@ void thread_diag_report(const char* when)
 {
     int alive = thread_diag_alive();
     int created = __atomic_load_n(&threads_created, __ATOMIC_RELAXED);
+    stdio_lock();
     printf("[ldr] %s: %d engine thread(s) still running (%d created since load)\n", when, alive, created);
     if(log_handle)
     {
@@ -87,4 +89,5 @@ void thread_diag_report(const char* when)
                 when, alive, created);
         fflush(log_handle);
     }
+    stdio_unlock();
 }

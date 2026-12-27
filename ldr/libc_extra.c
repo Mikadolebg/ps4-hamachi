@@ -35,6 +35,7 @@ FILE* (glue.c); wchar_t is 4 bytes on Linux; error numbers are Linux ones.
 #include <time.h>
 #include <sys/socket.h>
 #include "linux_structs.h"
+#include "stdio_lock.h"
 /* The FreeBSD headers turn these into macros over FreeBSD libc internals
    (__isthreaded, __stdoutp) that the PS4 libc does not have: use the
    functions and the plain symbol, as glue.c does. */
@@ -206,7 +207,10 @@ int impl_fputs(const char* s, FILE* f)
         popen_write(s, strlen(s));
         return 1;
     }
-    return fputs(s, fp);
+    stdio_lock();
+    int ans = fputs(s, fp);
+    stdio_unlock();
+    return ans;
 }
 
 int impl_fputc(int c, FILE* f)
@@ -218,15 +222,20 @@ int impl_fputc(int c, FILE* f)
         popen_write(&ch, 1);
         return (unsigned char)c;
     }
-    return fputc(c, fp);
+    stdio_lock();
+    int ans = fputc(c, fp);
+    stdio_unlock();
+    return ans;
 }
 
 void impl_perror(const char* s)
 {
     if(log_handle)
     {
+        stdio_lock();
         fprintf(log_handle, "%s: error %d\n", s ? s : "", *impl___errno_location());
         fflush(log_handle);
+        stdio_unlock();
     }
 }
 

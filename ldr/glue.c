@@ -24,6 +24,7 @@
 #include "tun_wait.h"
 #include "sock_wait.h"
 #include "capture.h"
+#include "stdio_lock.h"
 #undef fileno
 int fileno(FILE*);
 #undef stdout
@@ -160,44 +161,50 @@ static int popen_printf(const char* fmt, va_list vl)
     return ans;
 }
 
+/* A formatted write of the engine: to the output of the CLI (popen.c), or
+   to a native stream. The engine log goes to stdout too, which is the
+   klog. */
+static int stream_vprintf(FILE* f, const char* fmt, va_list vl)
+{
+    if(f == stdout && is_in_popen)
+        return popen_printf(fmt, vl);
+    va_list again;
+    va_copy(again, vl);
+    stdio_lock();
+    int ans = vfprintf(f, fmt, vl);
+    if(f == log_handle)
+        vprintf(fmt, again);
+    stdio_unlock();
+    va_end(again);
+    return ans;
+}
+
 int impl___printf_chk(int flag, const char* fmt, ...)
 {
     va_list x;
     va_start(x, fmt);
-    int ans = is_in_popen ? popen_printf(fmt, x) : vprintf(fmt, x);
+    int ans = stream_vprintf(stdout, fmt, x);
     va_end(x);
     return ans;
 }
 
 int impl___vprintf_chk(int flag, const char* fmt, va_list vl)
 {
-    return is_in_popen ? popen_printf(fmt, vl) : vprintf(fmt, vl);
+    return stream_vprintf(stdout, fmt, vl);
 }
 
 int impl___fprintf_chk(FILE* f, int flag, const char* fmt, ...)
 {
     va_list x;
     va_start(x, fmt);
-    int ans = (*(FILE**)f == stdout && is_in_popen) ? popen_printf(fmt, x) : vfprintf(*(FILE**)f, fmt, x);
+    int ans = stream_vprintf(*(FILE**)f, fmt, x);
     va_end(x);
-    if(*(FILE**)f == log_handle)
-    {
-        va_list y;
-        va_start(y, fmt);
-        vprintf(fmt, y);
-        va_end(y);
-    }
     return ans;
 }
 
 int impl___vfprintf_chk(FILE* f, int flag, const char* fmt, va_list vl)
 {
-    va_list vl2;
-    va_copy(vl2, vl);
-    int ans = (*(FILE**)f == stdout && is_in_popen) ? popen_printf(fmt, vl) : vfprintf(*(FILE**)f, fmt, vl);
-    if(*(FILE**)f == log_handle)
-        vprintf(fmt, vl2);
-    return ans;
+    return stream_vprintf(*(FILE**)f, fmt, vl);
 }
 
 int impl___vsnprintf_chk(char* s, size_t ml, int f, size_t l, const char* fmt, va_list vl)
@@ -1049,7 +1056,12 @@ int impl_ioctl(int fd, int cmd, void* data)
            reboots) keeps 512, and the engine is not told. */
         int mtu = r->ifr_ifru.ifru_mtu;
         if(g_tun_hold_fd < 0 || ioctl(g_tun_hold_fd, TUN_IOC_SET_MTU, &mtu) < 0)
-            printf("[ldr] tun MTU %d not set (errno %d)\n", mtu, g_tun_hold_fd < 0 ? EBADF : errno);
+        {
+            int err = g_tun_hold_fd < 0 ? EBADF : errno;
+            stdio_lock();
+            printf("[ldr] tun MTU %d not set (errno %d)\n", mtu, err);
+            stdio_unlock();
+        }
         return 0;
     }
     else if(cmd == 35091) // SIOCGIFLAGS
@@ -1402,7 +1414,10 @@ int impl_fclose(FILE* f)
 
 int impl_fflush(FILE* f)
 {
-    return fflush(*(FILE**)f);
+    stdio_lock();
+    int ans = fflush(*(FILE**)f);
+    stdio_unlock();
+    return ans;
 }
 
 int impl_fileno(FILE* f)
@@ -1422,9 +1437,11 @@ ssize_t impl_fwrite(const void* data, size_t sz, size_t nmemb, FILE* f)
         popen_write(data, sz*nmemb);
         return nmemb;
     }
+    stdio_lock();
     ssize_t ans = fwrite(data, sz, nmemb, *(FILE**)f);
     if(*(FILE**)f == log_handle)
         fwrite(data, sz, nmemb, stdout);
+    stdio_unlock();
     return ans;
 }
 

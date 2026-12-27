@@ -13,6 +13,7 @@ loop into a busy loop on a console core.
 #include <time.h>
 #include <unistd.h>
 #include "sock_wait.h"
+#include "stdio_lock.h"
 
 extern FILE* log_handle;
 
@@ -30,9 +31,11 @@ static void report_select_failure(int err)
     if(reported)
         return;
     reported = 1;
+    stdio_lock();
     printf("ldr: select() failed (errno %d), the event loop sleeps without it\n", err);
     if(log_handle)
         fprintf(log_handle, "ldr: select() failed (errno %d), the event loop sleeps without it\n", err);
+    stdio_unlock();
 }
 
 int sock_wait(int nfds, fd_set* r, fd_set* w, int wait_ms)

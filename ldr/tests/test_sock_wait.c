@@ -18,6 +18,8 @@
 #include <unistd.h>
 
 FILE* log_handle;
+void stdio_lock(void) {}
+void stdio_unlock(void) {}
 
 enum select_mode { SELECT_REAL, SELECT_RETURNS_AT_ONCE, SELECT_FAILS, SELECT_INTERRUPTED };
 static enum select_mode select_mode;

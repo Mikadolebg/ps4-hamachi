@@ -16,6 +16,8 @@ void popen_write(const void* p, size_t n)
     popen_len += n;
 }
 int* impl___errno_location(void) { return &errno; }
+void stdio_lock(void) {}
+void stdio_unlock(void) {}
 
 #include "../libc_extra.c"
 

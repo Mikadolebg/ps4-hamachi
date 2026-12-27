@@ -6,6 +6,8 @@
 #include <unistd.h>
 
 FILE* log_handle;   /* defined by glue.c in the real build */
+void stdio_lock(void) {}
+void stdio_unlock(void) {}
 
 #include "../thread_diag.c"
 
