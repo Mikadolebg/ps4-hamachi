@@ -27,6 +27,7 @@ static int session_probe_ok(void);
 static int wait_logged_in(void);
 
 int ldr_main(int argc, const char** argv);
+void heap_lock_init(void); /* heap_lock.c */
 
 char* error_string(void*, size_t);
 int errcmp(const char*, const char*);
@@ -325,6 +326,7 @@ static int wait_logged_in(void)
 
 int main(int argc, const char** argv)
 {
+    heap_lock_init();
     if(argc >= 2 && !strcmp(argv[1], "--daemon"))
     {
         /* Daemon process. Nothing is traced and no signal handler is set

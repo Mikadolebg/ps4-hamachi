@@ -23,6 +23,8 @@ IDIRS       := -I$(TOOLCHAIN)/include -I$(TOOLCHAIN)/include/c++/v1
 LDIRS       := -L$(TOOLCHAIN)/lib
 CFLAGS      := -cc1 -triple x86_64-pc-freebsd-elf -munwind-tables $(IDIRS) -fuse-init-array -emit-obj -debugger-tuning=gdb -debug-info-kind=limited
 LFLAGS      := -error-limit=0 -m elf_x86_64 -pie --script link.x --eh-frame-hdr $(LDIRS) $(LIBS) $(TOOLCHAIN)/lib/crt1.o
+# musl's allocator, made safe across libkernel's threads (app/heap_lock.c).
+LFLAGS      += --wrap=malloc --wrap=calloc --wrap=realloc --wrap=free
 
 CFILES      := $(wildcard $(SDIR)/*.c) $(wildcard $(SDIR)/*/*.c)
 DIRS        := $(patsubst $(SDIR)/%, $(ODIR)/%, $(wildcard $(SDIR)/*/))

@@ -1,3 +1,4 @@
+#include <sched.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include "handles.h"
@@ -14,7 +15,9 @@ struct Resource
 
 static int lock;
 static struct Resource* list;
-#define LOCK() while(__atomic_exchange_n(&lock, 1, __ATOMIC_ACQUIRE))
+/* The holder may be waiting for the heap (resource_realloc): the CPU is
+   given up between two attempts. */
+#define LOCK() while(__atomic_exchange_n(&lock, 1, __ATOMIC_ACQUIRE)) sched_yield()
 #define UNLOCK() __atomic_exchange_n(&lock, 0, __ATOMIC_RELEASE)
 
 static void unlink_locked(struct Resource* res)
