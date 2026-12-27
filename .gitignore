@@ -1,6 +1,5 @@
-# Non-free LogMeIn files (build/build.sh downloads them when missing)
+# LogMeIn's Hamachi, non-free (build/build.sh downloads it when missing)
 blobs/hamachi.tgz
-pkg/sce_sys/icon0.png
 
 # Build outputs
 blobs/hamachid

@@ -1,6 +1,6 @@
 # LogMeIn Hamachi for PS4
 
-**This is not an official product by LogMeIn Inc.**
+**This is not an official product by LogMeIn Inc.** Hamachi and its logo are LogMeIn's.
 
 This is a port of LogMeIn Hamachi virtual LAN client to the PS4. It is done by wrapping the linux binary.
 
@@ -9,7 +9,6 @@ This is a port of LogMeIn Hamachi virtual LAN client to the PS4. It is done by w
 
 Non-free assets used:
 * [Linux client](https://vpn.net/linux) binary
-* [Hamachi icon](https://vpn.net/Content/Images/hamachi-small.png)
 
 ## Screenshots
 

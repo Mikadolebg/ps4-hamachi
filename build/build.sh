@@ -73,11 +73,10 @@ check_sources()
         || die "freebsd-headers/stdint.h is a symlink placeholder, not a header"
 }
 
-# The non-free LogMeIn files: the only inputs that are not committed.
-fetch_logmein_files()
+# LogMeIn's Hamachi, non-free: the only input that is not committed.
+fetch_hamachi()
 {
     local_or_fetch "$HAMACHI_TGZ_URL" "$ROOT/blobs/hamachi.tgz" "$HAMACHI_TGZ_SHA256"
-    local_or_fetch "$HAMACHI_ICON_URL" "$ROOT/pkg/sce_sys/icon0.png" "$HAMACHI_ICON_SHA256"
 }
 
 # nix-portable and nixpkgs come from build/toolchain/. nixpkgs is unpacked
@@ -155,7 +154,7 @@ prepare()
     echo "== project: $ROOT"
     echo "== build copy: $WORK"
     check_sources
-    fetch_logmein_files
+    fetch_hamachi
     prepare_nix
     sync_work
 }

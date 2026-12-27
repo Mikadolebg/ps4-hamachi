@@ -73,7 +73,7 @@ downloaded, and every file, local or downloaded, is checked against
 
 | File | Downloaded when |
 | --- | --- |
-| `blobs/hamachi.tgz`, `pkg/sce_sys/icon0.png` (LogMeIn, non-free, not in git) | missing |
+| `blobs/hamachi.tgz` (LogMeIn, non-free, not in git) | missing |
 | `build/toolchain/nix-portable-*`, `build/toolchain/nixpkgs-*.tar.gz` | missing |
 | The compilers | not yet compiled on this machine and not saved in `build/toolchain/` |
 
