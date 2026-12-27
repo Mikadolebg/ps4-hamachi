@@ -97,6 +97,7 @@ extern volatile int udp_hooked;
 extern volatile int hook_passthrough;
 extern volatile int hook_refs;
 extern volatile int hook_removed;
+extern volatile u_long copy_errors_reported;
 int new_udp_send(struct socket*, int, struct mbuf*, struct sockaddr*, struct mbuf*, struct thread*);
 /* The address hook (with the network-hook code), on the same lifecycle as
    the pru_send hook. */
@@ -402,6 +403,7 @@ int tun_open(struct cdev* cdev, int oflags, int devtype, struct thread* td)
     /* The previous daemon's death removed the broadcast hook: install it
        again. hook_passthrough is cleared after the store, so a packet sent
        in between is only forwarded, not duplicated. */
+    copy_errors_reported = 0;
     if(hook_removed)
     {
         get_udp_usrreqs()->pru_send = new_udp_send;
@@ -642,12 +644,23 @@ volatile int hook_removed = 0;
 #endif
 #define MAX_BROADCASTS 4
 
-/* Sends a copy of the datagram (m, control) to the IPv4 broadcast address
-   of each tun interface, through the caller's socket and to the same
-   port. */
-static void send_to_tun_broadcasts(struct socket* so, int flags, struct mbuf* m, const struct sockaddr_in* sin,
-                                   struct mbuf* control, struct thread* td)
+/* Errors of the copies already reported since the daemon started, a bit
+   per errno: a game can broadcast dozens of times per second. */
+volatile u_long copy_errors_reported;
+
+/* Sends a copy of the datagram m to the IPv4 broadcast address of each tun
+   interface, through the caller's socket and to the same port, with send,
+   the kernel's function for that kind of socket. The control
+   data of the original does not go with the copies: its only use here
+   (IP_SENDSRCADDR) names an address of the original's network, and m_dup
+   cannot copy it (an mbuf without a packet header). */
+static void send_to_tun_broadcasts(int (*send)(struct socket*, int, struct mbuf*, struct sockaddr*, struct mbuf*,
+                                               struct thread*),
+                                   struct socket* so, int flags, struct mbuf* m, const struct sockaddr_in* sin,
+                                   struct thread* td)
 {
+    if(!m)
+        return;
     for(int i = 0; i < 10; i++)
     {
         /* acquire_iface_reader bumps iface_refs[i], so opaque_free
@@ -670,14 +683,16 @@ static void send_to_tun_broadcasts(struct socket* so, int flags, struct mbuf* m,
         {
             struct sockaddr_in sin2 = *sin;
             sin2.sin_addr = bcast[k];
-            /* No printf per packet: games can broadcast dozens of
-               packets per second and would flood the klog. Only errors
-               are logged. */
-            struct mbuf* m2 = (m ? m_dup(m, M_WAITOK) : 0);
-            struct mbuf* c2 = (control ? m_dup(control, M_WAITOK) : 0);
-            int rv;
-            if((rv = old_udp_send(so, flags, m2, (void*)&sin2, c2, td)))
+            struct mbuf* m2 = m_dup(m, M_WAITOK);
+            if(!m2)
+                continue;
+            int rv = send(so, flags, m2, (void*)&sin2, NULL, td);
+            u_long bit = 1ul << (rv & 63);
+            if(rv && !(copy_errors_reported & bit))
+            {
+                atomic_set_long(&copy_errors_reported, bit);
                 printf("[tun] tun%d: could not sendto: %d\n", i, rv);
+            }
         }
     }
 }
@@ -688,6 +703,15 @@ static void send_to_tun_broadcasts(struct socket* so, int flags, struct mbuf* m,
    a game that computed it before Hamachi started, or from the interface
    list, reaches the members too. */
 static volatile uint32_t lan_broadcast;
+
+/* A datagram for every console of the LAN: to 255.255.255.255, or to the
+   LAN's own broadcast address. */
+static int is_lan_broadcast(const struct sockaddr_in* sin)
+{
+    if(!sin || sin->sin_family != AF_INET)
+        return 0;
+    return sin->sin_addr.s_addr == INADDR_BROADCAST || (lan_broadcast && sin->sin_addr.s_addr == lan_broadcast);
+}
 
 int new_udp_send(struct socket* so, int flags, struct mbuf* m, struct sockaddr* addr, struct mbuf* control, struct thread* td)
 {
@@ -701,10 +725,8 @@ int new_udp_send(struct socket* so, int flags, struct mbuf* m, struct sockaddr* 
         atomic_subtract_int((volatile u_int*)&hook_refs, 1);
         return rv;
     }
-    if(sin && sin->sin_family == AF_INET && lan_broadcast && sin->sin_addr.s_addr == lan_broadcast)
-        send_to_tun_broadcasts(so, flags, m, sin, control, td);
-    if(sin && sin->sin_family == AF_INET && sin->sin_addr.s_addr == INADDR_BROADCAST)
-        send_to_tun_broadcasts(so, flags, m, sin, control, td);
+    if(is_lan_broadcast(sin))
+        send_to_tun_broadcasts(old_udp_send, so, flags, m, sin, td);
     atomic_subtract_int(&hook_refs, 1);
     return old_udp_send(so, flags, m, addr, control, td);
 }
@@ -1423,15 +1445,15 @@ static void mcast_out_release(struct mcast_out* o)
     atomic_store_rel_ptr((volatile uintptr_t*)&o->td, 0);
 }
 
-/* Sends the copy (m, control) of a datagram to sin's group, to the relay;
-   udp_send consumes both. */
+/* Sends the copy m of a datagram to sin's group, to the relay; udp_send
+   consumes it. Without control data, as send_to_tun_broadcasts. */
 static void mcast_send_copy(struct socket* so, int flags, struct mbuf* m, const struct sockaddr_in* sin,
-                            struct mbuf* control, struct thread* td, struct mcast_out* o)
+                            struct thread* td, struct mcast_out* o)
 {
     struct sockaddr_in to = *sin;
     to.sin_addr.s_addr = o->relay;
     o->stage = MCAST_COPY;
-    int error = old_udp_send(so, flags, m, (struct sockaddr*)&to, control, td);
+    int error = old_udp_send(so, flags, m, (struct sockaddr*)&to, NULL, td);
     char group[IP4_TEXT_SIZE];
     ip4_format(o->group, group);
     if(error && mcast_first_report(MCAST_REPORT_COPY_FAILED))
@@ -1463,20 +1485,14 @@ static int mcast_send(struct socket* so, int flags, struct mbuf* m, struct socka
     o->stage = MCAST_ORIGINAL;
     /* udp_send consumes the datagram: the copy is taken first. */
     struct mbuf* copy = m ? m_dup(m, M_WAITOK) : NULL;
-    struct mbuf* control_copy = control ? m_dup(control, M_WAITOK) : NULL;
     int rv = old_udp_send(so, flags, m, (struct sockaddr*)sin, control, td);
     if(o->seen && mcast_first_report(MCAST_REPORT_ON_TUN))
         printf("[tun] games: multicast of authid 0x%llx sent through the tun interface itself\n",
                (unsigned long long)td_authid(td));
-    if(!o->seen && copy && (control_copy || !control))
-        mcast_send_copy(so, flags, copy, sin, control_copy, td, o);
-    else
-    {
-        if(copy)
-            m_freem(copy);
-        if(control_copy)
-            m_freem(control_copy);
-    }
+    if(!o->seen && copy)
+        mcast_send_copy(so, flags, copy, sin, td, o);
+    else if(copy)
+        m_freem(copy);
     mcast_out_release(o);
     return rv;
 }
