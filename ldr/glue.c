@@ -45,6 +45,7 @@ static void reset_engine_state(void);
 static void reset_pipe_state(void);
 void thread_diag_report(const char* when);
 int thread_diag_alive(void);
+void engine_loop_turn(void);
 extern FILE* log_handle; /* defined below */
 
 /* Engine thread accounting (thread_diag.c): always reported in the engine
@@ -846,6 +847,7 @@ int impl_epoll_wait(int fd, struct linux_epoll_event* ee, int maxevents, int tim
         errno = EINVAL;
         return -1;
     }
+    engine_loop_turn();
     long long deadline = timeout > 0 ? ldr_monotonic_ms() + timeout : 0;
     int wait_ms = 0;
     for(;;)

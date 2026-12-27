@@ -3,6 +3,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <unistd.h>
 
 FILE* log_handle;   /* defined by glue.c in the real build */
@@ -20,6 +21,24 @@ void stdio_unlock(void) {}
 
 static void* returns(void* unused) { (void)unused; return 0; }
 static void* exits(void* unused) { (void)unused; impl_pthread_exit(0); return 0; }
+
+/* As hamachid's resolver: the creator stores what the worker reads after
+   it has started it. */
+static int stored;
+static int seen;
+static void* reads(void* unused)
+{
+    (void)unused;
+    __atomic_store_n(&seen, stored, __ATOMIC_RELEASE);
+    return 0;
+}
+
+static double seconds(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
 
 static int release;
 static void* blocks(void* unused)
@@ -46,6 +65,22 @@ static int wait_alive(int expected)
 
 int main(void)
 {
+    /* A thread sees what its creator stores before going back to the event
+       loop, however late. */
+    pthread_t late;
+    CHECK(impl_pthread_create(&late, 0, reads, 0) == 0);
+    usleep(50000);
+    stored = 42;
+    engine_loop_turn();
+    CHECK(pthread_join(late, 0) == 0);
+    CHECK(seen == 42);
+
+    /* Without an event loop, it starts all the same, a moment later. */
+    double start = seconds();
+    CHECK(impl_pthread_create(&late, 0, returns, 0) == 0);
+    CHECK(pthread_join(late, 0) == 0);
+    CHECK(seconds() - start > 0.5 && seconds() - start < 3);
+
     pthread_t t[5];
     CHECK(impl_pthread_create(&t[0], 0, returns, 0) == 0);
     CHECK(impl_pthread_create(&t[1], 0, returns, 0) == 0);
