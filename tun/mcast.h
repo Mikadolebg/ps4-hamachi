@@ -49,6 +49,7 @@ static inline uint32_t mc_fold(uint32_t sum)
 #define MC_IPPROTO_UDP 17
 #define MC_UDP_HEADER 8
 #define MC_UDP_CHECKSUM 6
+#define MC_HEADERS_MAX (60 + MC_UDP_HEADER) /* the largest IP header, then UDP's: what mcast_retarget touches */
 
 /* The IPv4 packet p (len bytes) gets the source src and the destination
    dst. The header checksum is computed again. The UDP checksum, in the

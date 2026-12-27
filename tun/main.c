@@ -109,7 +109,7 @@ static void game_calls_unhook_if_last(void);
    tun_output. */
 static int mcast_send(struct socket* so, int flags, struct mbuf* m, struct sockaddr_in* sin, struct mbuf* control,
                       struct thread* td);
-static void mcast_on_output(unsigned char* pkt, size_t len);
+static struct mbuf* mcast_on_output(struct mbuf* m);
 
 asm("uma_zfree_arg:\nret");
 asm("m_free_ext:\nret");
@@ -208,40 +208,40 @@ struct opaque
 
 static int family = 0x0800;
 
+/* Threads inside tun_output. opaque_free clears if_softc, then waits for
+   this count to reach zero before it frees the opaque: if_detach does not
+   wait for the packets already on their way out. */
+static volatile int output_refs = 0;
+
+/* Hands the packet to the engine: the mbuf chain itself is queued on the
+   socket that /dev/tun reads, without a copy. Runs in the network output
+   path (also from the netisr thread), where sleeping is forbidden, and so
+   it is under op->lock: sosend given an mbuf chain allocates nothing
+   itself, whereas given a uio it allocates with M_WAITOK, even with
+   MSG_DONTWAIT. It frees the chain if the queue is full. op->lock lets one
+   thread send at a time: with MSG_DONTWAIT, sosend refuses the packet of a
+   second one. */
 int tun_output(struct ifnet* i, struct mbuf* m, struct sockaddr* a, struct route* r)
 {
     bpf_mtap2(i->if_bpf, &family, 4, m);
+    atomic_add_int(&output_refs, 1);
     struct opaque* op = (struct opaque*)i->if_softc;
-    if(!op)
-        return 0;
-    mtx_lock(&op->lock);
     if(a->sa_family == AF_UNSPEC)
         a->sa_family = *(typeof(&a->sa_family))a->sa_data;
-    size_t sz = m_length(m, NULL);
-    /* Runs in the network output path (also from the netisr thread, with
-       op->lock held): never sleep, drop the packet if memory is short. */
-    unsigned char* data = NULL;
-    if(a->sa_family == AF_INET && sz <= 65536)
-        data = malloc(sz, get_M_TEMP(), M_NOWAIT);
-    if(data)
+    if(op && a->sa_family == AF_INET)
+        m = mcast_on_output(m);
+    else
     {
-        m_copydata(m, 0, sz, data);
-        mcast_on_output(data, sz);
-        struct iovec iov = {data, sz};
-        struct uio uio = {
-            .uio_iov = &iov,
-            .uio_iovcnt = 1,
-            .uio_offset = 0,
-            .uio_resid = sz,
-            .uio_segflg = UIO_SYSSPACE,
-            .uio_rw = UIO_WRITE,
-            .uio_td = NULL
-        };
-        sosend(op->sender, NULL, &uio, NULL, NULL, MSG_DONTWAIT, curthread);
-        free(data, get_M_TEMP());
+        m_freem(m);
+        m = NULL;
     }
-    mtx_unlock(&op->lock);
-    m_freem(m);
+    if(m)
+    {
+        mtx_lock(&op->lock);
+        sosend(op->sender, NULL, NULL, m, NULL, MSG_DONTWAIT, curthread);
+        mtx_unlock(&op->lock);
+    }
+    atomic_subtract_int(&output_refs, 1);
     return 0;
 }
 
@@ -296,9 +296,17 @@ void opaque_free(void* o)
     for(volatile int spin = 0; spin < 4000000 && iface_refs[idx] != 0; spin++)
         ;
 
-    /* tun_output bails out on a NULL softc. Plain store: op->lock may be
-       held by the thread being torn down. */
-    op->iface->if_softc = 0;
+    /* tun_output drops the packet on a NULL softc. The exchange is a full
+       barrier: a thread that still got the opaque is seen in output_refs.
+       Same bounded wait as above. */
+    atomic_readandclear_ptr((volatile u_long*)&op->iface->if_softc);
+    for(volatile int spin = 0; spin < 4000000 && output_refs != 0; spin++)
+        ;
+    if(output_refs != 0)
+    {
+        printf("[tun] tun%d: %d packet(s) still going out, opaque leaked\n", idx, output_refs);
+        announced = 0;
+    }
 
     if(announced)
     {
@@ -322,10 +330,11 @@ void opaque_free(void* o)
         return;
     }
 
-    /* Any other death, possibly inside the power-off sequence: remove the
-       interface (and with it the 25.x address and its routes), but leak the
-       socket pair and the opaque: soclose() is the call that can sleep.
-       The interface is detached, so its name and slot can be reused. */
+    /* Any other death, possibly inside the power-off sequence, or a packet
+       still going out: remove the interface (and with it the 25.x address
+       and its routes), but leak the socket pair and the opaque: soclose()
+       is the call that can sleep. The interface is detached, so its name
+       and slot can be reused. */
     detach_iface(op);
     release_idx(idx);
     unhook_pru_send_if_last();
@@ -1497,24 +1506,38 @@ static int mcast_send(struct socket* so, int flags, struct mbuf* m, struct socka
     return rv;
 }
 
-/* tun_output, for each packet before it goes to the loader. */
-static void mcast_on_output(unsigned char* pkt, size_t len)
+/* tun_output, for each packet before it goes to the loader: returns the
+   packet to send, NULL if it was dropped. Only the copy that mcast_send
+   made for the relay is changed, in a duplicate: a packet's mbufs can be
+   shared. m_dup's first mbuf holds the IP and UDP headers whole. */
+static struct mbuf* mcast_on_output(struct mbuf* m)
 {
-    if(!mcast_outs_used || len < MC_IP_HEADER)
-        return;
+    if(!mcast_outs_used || m_length(m, NULL) < MC_IP_HEADER)
+        return m;
     struct thread* td = curthread;
-    for(int i = 0; i < MCAST_SLOTS; i++)
+    struct mcast_out* o = NULL;
+    for(int i = 0; i < MCAST_SLOTS && !o; i++)
+        if(mcast_outs[i].td == td)
+            o = &mcast_outs[i];
+    if(!o)
+        return m;
+    unsigned char hdr[MC_IP_HEADER];
+    m_copydata(m, 0, sizeof(hdr), (caddr_t)hdr);
+    uint32_t dst = lv_get32(hdr + MC_IP_SRC + 4);
+    if(o->stage == MCAST_ORIGINAL && dst == o->group)
+        o->seen = 1;
+    if(o->stage != MCAST_COPY || dst != o->relay)
+        return m;
+    struct mbuf* d = m_dup(m, M_NOWAIT);
+    m_freem(m);
+    if(d && d->m_len < d->m_pkthdr.len && d->m_len < MC_HEADERS_MAX)
     {
-        struct mcast_out* o = &mcast_outs[i];
-        if(o->td != td)
-            continue;
-        uint32_t dst = lv_get32(pkt + MC_IP_SRC + 4);
-        if(o->stage == MCAST_ORIGINAL && dst == o->group)
-            o->seen = 1;
-        if(o->stage == MCAST_COPY && dst == o->relay)
-            mcast_retarget(pkt, len, o->src, o->group);
-        return;
+        m_freem(d);
+        return NULL;
     }
+    if(d)
+        mcast_retarget((unsigned char*)d->m_data, d->m_pkthdr.len, o->src, o->group);
+    return d;
 }
 
 /* The index of the tun interface that has the IPv4 address addr, 0 if
@@ -1656,8 +1679,9 @@ static int mcast_send(struct socket* so, int flags, struct mbuf* m, struct socka
     return old_udp_send(so, flags, m, (struct sockaddr*)sin, control, td);
 }
 
-static void mcast_on_output(unsigned char* pkt, size_t len)
+static struct mbuf* mcast_on_output(struct mbuf* m)
 {
+    return m;
 }
 #endif
 
