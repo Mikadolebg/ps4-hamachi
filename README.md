@@ -23,6 +23,22 @@ L2 and R2 go through the 15 themes. The right stick, up or down, changes the tex
 
 ![The network screen in each theme](docs/screenshots/themes.jpg)
 
+## Installing
+
+You need a jailbroken PS4 on one of the [supported firmwares](#supported-firmwares).
+
+1. Download `Hamachi.pkg` from the [latest release](https://github.com/Mikadolebg/ps4-hamachi/releases/latest).
+2. Install it with a package installer, such as GoldHEN's, and open Hamachi.
+
+After updating, the app may ask you to restart the PS4: the previous version stays loaded until then. Each time the PS4 is turned on, run the jailbreak before opening Hamachi.
+
+## Playing with friends
+
+1. One player creates a network with *Add a network* and gives its name and password to the others, who join it from a PS4 or a PC.
+2. Start Hamachi first, then the game, and play in its LAN mode. A game without a LAN mode cannot be played over Hamachi.
+
+Hamachi goes on in the background when the app is closed. To go back to the PS4's normal network, open the app, press OPTIONS and choose *Stop Hamachi*.
+
 ## Supported firmwares
 
 96 firmware versions from 1.05 to 14.04. Each one has a kernel driver built from the kernel offsets of that firmware (`tun/crt-ps4-*.asm`, recovered statically from the kernel binaries; 7.50 and 7.51 use the one of 7.55). On any other version, the app stops before it touches the kernel.
